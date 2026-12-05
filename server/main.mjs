@@ -1,11 +1,9 @@
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config.mjs';
-import { launch } from './application.mjs';
+import { startServer } from './service.mjs';
 
-export async function startServer(config) {
-  return launch(config);
-}
+export { startServer };
 
 export async function run() {
   const app = await startServer(loadConfig(process.argv[2]));

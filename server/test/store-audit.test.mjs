@@ -223,3 +223,19 @@ test('恢复未完成追加并发现截短、篡改及全量删除，命令返�
   unlinkSync(checkpointPath);
   assert.throws(() => verifyAudit(config), /审计检查点缺失/);
 });
+
+test('写出故障会使审计停止服务，重新打开后按检查点继续', (t) => {
+  const { config, store, audit } = startFixture(t);
+  record(audit);
+  const [file] = auditFiles(config);
+  chmodSync(file, 0o400);
+  assert.throws(() => record(audit), { status: 503, code: 'internal' });
+  chmodSync(file, 0o600);
+  assert.throws(() => audit.assertWritable(), { status: 503, code: 'internal' });
+  assert.throws(() => audit.csv(new URLSearchParams()), { status: 503, code: 'internal' });
+  audit.close();
+  const reopened = openAudit(config, store);
+  t.after(() => reopened.close());
+  record(reopened);
+  assert.deepEqual(verifyAudit(config), { records: 2, lastSequence: 2 });
+});

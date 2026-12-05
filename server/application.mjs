@@ -120,6 +120,7 @@ export async function launch(config, install = () => ({})) {
     runtime.upgradeContext = async req => {
       let ctx;
       try {
+        audit.assertWritable();
         ctx = context(req,null);
         sameOrigin(ctx,true);
         await runtime.identity.authenticate(ctx);
@@ -142,6 +143,7 @@ export async function launch(config, install = () => ({})) {
           await runtime.identity.authenticate(ctx);
           const login = method === 'POST' && publicLogin.has(path);
           if (!login) requireReady(ctx,api && accountPath(path));
+          if (!['GET','HEAD'].includes(method)) audit.assertWritable();
           if (!['GET','HEAD'].includes(method)) {
             sameOrigin(ctx,false);
             if (!login && !equalToken(req.headers['x-csrf-token'],ctx.session?.csrfToken)) throw csrf();

@@ -76,11 +76,10 @@ export function verifyTotp(secret, code, time, lastUsed = -1) {
   if (typeof code !== 'string' || !/^[0-9]{6}$/.test(code)) return null;
   const submitted = Buffer.from(code);
   const counter = Math.floor(time / TOTP_STEP_MS);
-  for (const candidate of [counter, counter - 1, counter + 1]) {
-    if (candidate <= lastUsed) continue;
-    if (timingSafeEqual(Buffer.from(oneTimeCode(secret, candidate)), submitted)) return candidate;
-  }
-  return null;
+  const matches = [counter, counter - 1, counter + 1].filter(candidate =>
+    candidate >= 0 && timingSafeEqual(Buffer.from(oneTimeCode(secret, candidate)), submitted));
+  if (matches.some(candidate => candidate <= lastUsed)) return null;
+  return matches[0] ?? null;
 }
 
 export function createRecoveryCodes() {
