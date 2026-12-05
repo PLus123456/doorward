@@ -1,0 +1,122 @@
+.passwordForm {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.passwordGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+@media (max-width: 720px) {
+  .passwordGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.alert {
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--red-wash);
+  color: var(--red);
+  font-size: var(--fs-small);
+}
+
+.formActions {
+  display: flex;
+}
+
+.totpRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.totpInfo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.totpDesc {
+  color: var(--fg-2);
+}
+
+.sessionMeta {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+  color: var(--fg-3);
+}
+
+.sessionList {
+  display: flex;
+  flex-direction: column;
+}
+
+.sessionRow {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) 120px auto;
+  align-items: center;
+  gap: 16px;
+  min-height: var(--h-control);
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.sessionRow:last-child {
+  border-bottom: 0;
+}
+
+.sessionIp {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.sessionUa {
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sessionTime {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+  color: var(--fg-3);
+}
+
+.sessionAction {
+  justify-self: end;
+}
+
+@media (max-width: 720px) {
+  .sessionRow {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+
+  .sessionIp {
+    grid-column: 1;
+  }
+
+  .sessionUa {
+    grid-column: 1;
+  }
+
+  .sessionTime {
+    grid-column: 1;
+  }
+
+  .sessionAction {
+    grid-column: 2;
+    grid-row: 1 / 4;
+    align-self: center;
+  }
+}

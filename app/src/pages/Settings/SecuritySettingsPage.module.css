@@ -1,0 +1,68 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 720px;
+}
+
+.numberGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+@media (max-width: 720px) {
+  .numberGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.switchBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fieldHint {
+  font-size: var(--fs-mono);
+  color: var(--fg-3);
+}
+
+.fieldError {
+  font-size: var(--fs-mono);
+  color: var(--red);
+}
+
+.webhookRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.webhookField {
+  flex: 1 1 260px;
+}
+
+.webhookTestBtn {
+  margin-top: 26px;
+}
+
+@media (max-width: 520px) {
+  .webhookTestBtn {
+    margin-top: 0;
+  }
+}
+
+.alert {
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--red-wash);
+  color: var(--red);
+  font-size: var(--fs-small);
+}
+
+.actions {
+  display: flex;
+}

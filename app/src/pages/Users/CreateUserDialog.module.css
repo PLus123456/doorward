@@ -1,0 +1,19 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.alert {
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--red-wash);
+  color: var(--red);
+  font-size: var(--fs-small);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

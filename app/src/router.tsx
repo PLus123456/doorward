@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate, useParams } from 'react-router-dom';
 import type { RouteObject } from 'react-router-dom';
+import { AuditPage } from './pages/Audit/AuditPage';
 import { DeviceDesktopPage } from './pages/DeviceDesktop/DeviceDesktopPage';
 import { DeviceHardwarePage } from './pages/DeviceHardware/DeviceHardwarePage';
 import { DeviceLogsPage } from './pages/DeviceLogs/DeviceLogsPage';
@@ -10,7 +11,11 @@ import { DevicePlaceholderPage } from './pages/Devices/DevicePlaceholderPage';
 import { DevicesRedirectPage } from './pages/Devices/DevicesRedirectPage';
 import { LoginPage } from './pages/Login/LoginPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
+import { AccountSettingsPage } from './pages/Settings/AccountSettingsPage';
+import { SecuritySettingsPage } from './pages/Settings/SecuritySettingsPage';
+import { SystemSettingsPage } from './pages/Settings/SystemSettingsPage';
 import { SetupPage } from './pages/Setup/SetupPage';
+import { UsersPage } from './pages/Users/UsersPage';
 import { AppShell } from './shell/AppShell';
 import { RequireAuth } from './shell/RequireAuth';
 import { RequireRole } from './shell/RequireRole';
@@ -84,22 +89,22 @@ const routes: RouteObject[] = [
               </RequireRole>
             ),
           },
-          { path: '/audit', element: <PlaceholderPage title="操作记录" /> },
+          { path: '/audit', element: <AuditPage /> },
           {
             path: '/users',
             element: (
               <RequireRole role="admin">
-                <PlaceholderPage title="用户" />
+                <UsersPage />
               </RequireRole>
             ),
           },
           { path: '/settings', element: <Navigate to="/settings/account" replace /> },
-          { path: '/settings/account', element: <PlaceholderPage title="设置 · 我的账户" /> },
+          { path: '/settings/account', element: <AccountSettingsPage /> },
           {
             path: '/settings/security',
             element: (
               <RequireRole role="admin">
-                <PlaceholderPage title="设置 · 安全" />
+                <SecuritySettingsPage />
               </RequireRole>
             ),
           },
@@ -107,7 +112,7 @@ const routes: RouteObject[] = [
             path: '/settings/system',
             element: (
               <RequireRole role="admin">
-                <PlaceholderPage title="设置 · 系统" />
+                <SystemSettingsPage />
               </RequireRole>
             ),
           },

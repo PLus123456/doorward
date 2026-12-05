@@ -1,0 +1,11 @@
+.targets {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.note {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+}

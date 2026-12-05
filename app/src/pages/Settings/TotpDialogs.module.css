@@ -1,0 +1,82 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.alert {
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--red-wash);
+  color: var(--red);
+  font-size: var(--fs-small);
+}
+
+.warningBanner {
+  padding: 12px 16px;
+  border-radius: var(--r-control);
+  background: var(--orange-wash);
+  color: var(--orange);
+  font-size: var(--fs-small);
+}
+
+.qrBox {
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+}
+
+.qrBox svg {
+  display: block;
+  width: 160px;
+  height: 160px;
+}
+
+.codesGrid {
+  margin: 0;
+  padding: 12px;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  color: var(--fg);
+}
+
+.codeItem {
+  text-align: center;
+  padding: 4px 0;
+}
+
+.checkboxRow {
+  min-height: var(--h-control);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  font-size: var(--fs-body);
+  color: var(--fg);
+}
+
+.checkboxInput {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}

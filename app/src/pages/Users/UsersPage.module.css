@@ -1,0 +1,28 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.username {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+
+.monoMuted {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+  color: var(--fg-3);
+}
+
+.roleNote {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+}
+
+@media (min-width: 1200px) {
+  .table {
+    overflow: visible;
+  }
+}
