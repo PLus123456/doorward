@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 import { buildLegacy } from '../../tools/build-legacy.mjs';
 import { selectFeatures } from '../../tools/legacy/compiler.mjs';
 import { dispatchLegacyAction } from '../../tools/legacy/events.mjs';
@@ -46,7 +47,20 @@ test('高级构建产物只包含高级面板及站内资源，主题可选', as
   const amtScript = await readAsset('amt-0.2.0.js');
   assert.doesNotMatch(amtScript, /obj\.AMT_SetupAndConfigurationService_(Partial)?Unprovision =|console\.log\(JSON\.stringify|new Function\s*\(/);
   assert.doesNotMatch(await readAsset('amt-script-0.2.0.js'), /console\.log\((?:argsval|obj\.toString)/);
-  assert.doesNotMatch(await readAsset('amt-wsman-0.2.0.js'), /console\.log\([^\n]*(?:xml|body)|new Function\s*\(/);
+  const wsman = await readAsset('amt-wsman-0.2.0.js');
+  assert.doesNotMatch(wsman, /console\.log\([^\n]*(?:xml|body)|new Function\s*\(/);
+  const parseWsman = runInNewContext(wsman + '\nWsmanStackCreateService().ParseWsman;', { CreateWsmanComm: () => ({}) });
+  const ns = 'http://www.w3.org/2003/05/soap-envelope';
+  const child = (localName, children = [], textContent = '', attributes = []) => ({ localName, children, textContent, attributes, namespaceURI: ns, childElementCount: children.length });
+  const wifi = child('CIM_WiFiEndpointSettings', [
+    child('SSID', [], '演示网络'), child('PSKPassPhrase', [], 'opaque'), child('PACPassword', [], 'opaque'),
+  ], '', [{ namespaceURI: 'http://www.w3.org/2000/xmlns/', name: 'xmlns:r', value: 'urn:demo' }]);
+  const reply = parseWsman({ childNodes: [], documentElement: child('Envelope', [
+    child('Header'), child('Body', [child('PullResponse', [child('Items', [wifi])])]),
+  ]) });
+  assert.equal(reply.Body.Items.CIM_WiFiEndpointSettings.SSID, '演示网络');
+  assert.equal(reply.Body.Items.CIM_WiFiEndpointSettings.PSKPassPhrase, undefined);
+  assert.equal(reply.Body.Items.CIM_WiFiEndpointSettings.PACPassword, undefined);
   assert.ok(assets.includes('LICENSE'));
   assert.ok(assets.includes('scriptblocks.txt'));
   assert.ok(assets.includes('legacy-events.mjs'));
@@ -63,15 +77,34 @@ test('高级构建产物只包含高级面板及站内资源，主题可选', as
   assert.equal(await readAsset('legacy-console.js'), pageScript);
   await rm(themePath);
   await Promise.all([buildLegacy({ output, themePath }), buildLegacy({ output, themePath })]);
-  const current = await readIndex();
+  let current = await readIndex();
   assert.equal(assetsDirectory(current), firstAssets);
   await assert.rejects(readAsset('legacy-theme.css'), { code: 'ENOENT' });
+  assert.equal((await readdir(join(output, 'assets'))).length, 2);
+
+  await writeFile(themePath, '#id_mainarea { color: green; }\n');
+  await buildLegacy({ output, themePath });
+  current = await readIndex();
+  assert.equal(await readAsset('legacy-theme.css', assetsDirectory(current)), '#id_mainarea { color: green; }\n');
+  assert.equal(await readAsset('legacy-console.js'), pageScript);
+  await assert.rejects(readAsset('legacy-theme.css', assetsDirectory(themedIndex)), { code: 'ENOENT' });
   assert.equal((await readdir(join(output, 'assets'))).length, 2);
 
   await writeFile(join(dir, 'other.txt'), '需要保留\n');
   await assert.rejects(buildLegacy({ output: dir, themePath }), /并非高级控制台/);
   assert.equal(await readFile(join(dir, 'other.txt'), 'utf8'), '需要保留\n');
   assert.equal(await readIndex(), current);
+
+  const flatOutput = join(dir, 'prior');
+  await mkdir(flatOutput);
+  const flatIndex = '<!DOCTYPE html>\n<script src="legacy-console.js"></script>\n';
+  await writeFile(join(flatOutput, 'index.html'), flatIndex);
+  await writeFile(join(flatOutput, 'legacy-console.js'), pageScript);
+  await buildLegacy({ output: flatOutput, themePath });
+  assert.doesNotMatch(await readFile(join(flatOutput, 'index.html'), 'utf8'), /src="legacy-console\.js"/);
+  assert.equal(await readFile(join(flatOutput, 'legacy-console.js'), 'utf8'), pageScript);
+  await buildLegacy({ output: flatOutput, themePath });
+  await assert.rejects(readFile(join(flatOutput, 'legacy-console.js')), { code: 'ENOENT' });
 });
 
 test('高级参数要求已登记设备格式和固定面板，拒绝旧地址参数', () => {

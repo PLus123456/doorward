@@ -76,14 +76,22 @@ function prepareConsole(script) {
   script = replaceRequired(script, /^            document\.onkeyup = handleKeyUp;\n            document\.onkeydown = handleKeyDown;\n            document\.onkeypress = handleKeyPress;\n/m, '');
   script = replaceRequired(script, /^        var disconnecturl = null;\n/m, '');
   script = replaceRequired(script, /^        var t, t2, rsepass = null;.*\n/m, '        var t, t2;\n');
+  script = replaceRequired(script, /^        var LoadingHtml = .*;\n/m,
+    '        var LoadingHtml = \'<div data-legacy-loading style="text-align:center;padding-top:20px">正在读取设置…</div>\';\n');
   script = replaceRegion(script, '        function cleanup() {', '        var connectFunc = null;');
   script = replaceRequired(script, '        function connect(host, port, user, pass, tls, func, functag) {\n            go(0);', '        function connect() {\n            go(legacyPage.panel);');
   script = replaceRequired(script, '            connectFunc = func;\n            connectFuncTag = functag;\n', '');
   script = replaceRequired(script, 'wsstack = WsmanStackCreateService(host, port, user, pass, tls);', 'wsstack = WsmanStackCreateService();');
   script = replaceRequired(script, "            QH('id_TableSysStatus', LoadingHtml);\n", '');
+  script = replaceRequired(script, "            QH('id_TableSystemDefense', LoadingHtml);\n",
+    "            QH('id_TableSystemDefense', LoadingHtml);\n"
+    + "            QH('id_TableSystemStorage', LoadingHtml);\n"
+    + "            QH('id_TableEventSubscriptions', LoadingHtml);\n"
+    + "            QH('id_TableAlarm', LoadingHtml);\n");
   script = replaceRequired(script, '            cleanup();\n', '');
   script = replaceRequired(script, "            go(101);", "            legacyPage.showStatus('高级控制台已断开。');");
   script = replaceRequired(script, '                PullPowerPolicy();\n', '');
+  script = replaceRequired(script, 'if (a == 0) refreshButtons(true);', 'if (a == 0) { refreshButtons(true); legacyPage.finishLoad(); }');
   script = replaceRequired(script, '            applyDesktopSettings();\n', '');
   script = replaceRequired(script, /^        function numbersOnly\(e, x\).*\n/m,
     '        function numbersOnly(e, x) { return e.charCode === 0 || e.charCode === x || (e.charCode >= 48 && e.charCode <= 57); }\n');

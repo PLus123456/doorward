@@ -1,6 +1,8 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import { ApiError } from './errors.mjs';
 import { readMasterKey, readPrivateFile, readStateSnapshot, syncDirectory, writePrivateFile } from './store.mjs';
 
@@ -90,8 +92,7 @@ function readRow(bytes, previous, key, file, line) {
   throw new Error(`审计记录校验失败（${file} 第 ${line} 行）`);
 }
 
-function readSegment(directory, file, start, key, onRecord) {
-  const data = readPrivateFile(join(directory, file));
+function parseSegment(data, file, start, key, onRecord) {
   let bytes = 0;
   let line = 0;
   let end = start;
@@ -124,7 +125,8 @@ function inspect(directory, initialized, key) {
       continue;
     }
     if (sequence !== observed.sequence + 1) throw new Error(`审计分段缺失或顺序无效（${file}）`);
-    const segment = readSegment(directory, file, observed, key, (row) => {
+    const data = readPrivateFile(join(directory, file));
+    const segment = parseSegment(data, file, observed, key, (row) => {
       if (sameAnchor(row, head)) observedHead = true;
     });
     if (segment.bytes === 0 || segment.bytes !== segment.fileBytes) {
@@ -188,6 +190,27 @@ function recoverTail(directory, { file, bytes, fileBytes }) {
   }
 }
 
+function readSnapshotBytes(directory, { file, bytes }) {
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const fd = openSync(join(directory, file), flags);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || (info.mode & 0o7777) !== 0o600 || info.size < bytes) {
+      throw new Error('审计分段发生变化');
+    }
+    // 活动分段在导出期间可能继续追加，只读取快照内已提交的前缀。
+    const data = Buffer.allocUnsafe(bytes);
+    for (let offset = 0; offset < bytes;) {
+      const bytesRead = readSync(fd, data, offset, bytes - offset, offset);
+      if (!bytesRead) throw new Error('审计分段被截断');
+      offset += bytesRead;
+    }
+    return data;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function text(value, max) {
   return typeof value === 'string' ? value.slice(0, max) : '';
 }
@@ -244,8 +267,19 @@ function publicRecord({ sequence, prevHash, hash, ...body }) {
 
 function csvValue(value) {
   let cell = value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-  if (/^(?:[\t\r\n]|\s*[=+@-])/u.test(cell)) cell = `'${cell}`;
+  if (/^(?:[\t\r\n]|\s*[-=+@－＝＋＠])/u.test(cell)) cell = `'${cell}`;
   return /[",\r\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
+}
+
+function matchingSegment(data, segment, key, accept) {
+  const rows = [];
+  const read = parseSegment(data, segment.file, segment.start, key, (row) => {
+    if (accept(row)) rows.push(publicRecord(row));
+  });
+  if (read.bytes !== segment.bytes || read.fileBytes !== segment.bytes || !sameAnchor(segment.end, read.end)) {
+    throw new Error('审计分段发生变化');
+  }
+  return rows.reverse();
 }
 
 export function openAudit(config, store) {
@@ -266,6 +300,7 @@ export function openAudit(config, store) {
     let bytes = segments.reduce((total, segment) => total + segment.bytes, 0);
     let failed = false;
     let closed = false;
+    let exporting;
 
     function setAnchors(next) {
       writeCheckpoint(directory, next, key);
@@ -289,7 +324,18 @@ export function openAudit(config, store) {
       if (!count) return;
       // 先提交新的起点，断电后可安全清除仍留在磁盘上的过期分段。
       setAnchors({ base: segments[count - 1].end, head: anchors.head });
-      discard(segments.splice(0, count).map((segment) => segment.file));
+      const removable = [];
+      for (const { file, bytes: fileBytes } of segments.splice(0, count)) {
+        const pending = exporting?.pending.get(file);
+        if (!pending) {
+          removable.push(file);
+          continue;
+        }
+        // 快照只读原长度，磁盘限额需要计入此段轮转时的完整长度。
+        pending.retiredBytes = fileBytes;
+        exporting.retiredBytes += fileBytes;
+      }
+      discard(removable);
       bytes = remaining;
     }
 
@@ -324,20 +370,75 @@ export function openAudit(config, store) {
     function* matchingRecords(accept) {
       for (let index = segments.length - 1; index >= 0; index--) {
         const segment = segments[index];
-        const rows = [];
         try {
-          const read = readSegment(directory, segment.file, segment.start, key, (row) => {
-            if (accept(row)) rows.push(publicRecord(row));
-          });
-          if (segment.bytes !== read.fileBytes || !sameAnchor(segment.end, read.end)) {
-            throw new Error(`审计分段发生变化（${segment.file}）`);
-          }
+          const data = readPrivateFile(join(directory, segment.file));
+          yield* matchingSegment(data, segment, key, accept);
         } catch {
           failed = true;
           throw unavailable();
         }
-        yield* rows.reverse();
       }
+    }
+
+    function releaseExport(snapshot) {
+      if (exporting !== snapshot) return;
+      exporting = undefined;
+      try {
+        const retired = [...snapshot.pending.values()].filter(({ retiredBytes }) => retiredBytes > 0);
+        discard(retired.map(({ file }) => file));
+      } catch {
+        failed = true;
+      } finally {
+        snapshot.pending.clear();
+      }
+    }
+
+    function stopExport() {
+      const snapshot = exporting;
+      if (!snapshot) return;
+      snapshot.stream.destroy();
+      releaseExport(snapshot);
+    }
+
+    function startExport(params) {
+      assertWritable();
+      const cutoff = Date.now() - retention;
+      const accept = filterParams(params, null, cutoff);
+      if (exporting) {
+        throw new ApiError(429, 'rate_limited', '已有操作记录正在导出，请稍后重试。', { retryAfterSec: 1 });
+      }
+      const captured = segments.filter((segment) => segment.latestTime >= cutoff)
+        .map(({ file, start, end, bytes }) => ({ file, start, end, bytes, retiredBytes: 0 })).reverse();
+      const snapshot = { pending: new Map(captured.map((segment) => [segment.file, segment])), retiredBytes: 0 };
+
+      async function* lines() {
+        yield `${COLUMNS.join(',')}\r\n`;
+        for (const segment of captured) {
+          // 每次只读一段，先关闭文件，再向客户端写出或等待背压。
+          await setImmediate();
+          if (snapshot.stream.destroyed) return;
+          assertWritable();
+          let rows;
+          try {
+            const data = readSnapshotBytes(directory, segment);
+            rows = matchingSegment(data, segment, key, accept);
+            if (segment.retiredBytes) {
+              discard([segment.file]);
+              snapshot.retiredBytes -= segment.retiredBytes;
+            }
+            snapshot.pending.delete(segment.file);
+          } catch {
+            failed = true;
+            throw unavailable();
+          }
+          for (const row of rows) yield `${COLUMNS.map((column) => csvValue(row[column])).join(',')}\r\n`;
+        }
+      }
+
+      snapshot.stream = Readable.from(lines(), { objectMode: false, highWaterMark: 16 * 1024 });
+      snapshot.stream.once('close', () => releaseExport(snapshot));
+      exporting = snapshot;
+      return snapshot.stream;
     }
 
     return {
@@ -368,6 +469,10 @@ export function openAudit(config, store) {
 
         try {
           prune(now, value.length);
+          if (exporting && bytes + exporting.retiredBytes + value.length > maxBytes) {
+            stopExport();
+            assertWritable();
+          }
           const last = segments.at(-1);
           let segment = last;
           if (!last || last.day !== time.slice(0, 10) || last.bytes + value.length > segmentLimit) {
@@ -404,17 +509,12 @@ export function openAudit(config, store) {
         }
         return { items, page, pageSize, total };
       },
-      csv(params) {
-        assertWritable();
-        const accept = filterParams(params, null, Date.now() - retention);
-        const lines = [COLUMNS.join(',')];
-        for (const row of matchingRecords(accept)) lines.push(COLUMNS.map((column) => csvValue(row[column])).join(','));
-        return `${lines.join('\r\n')}\r\n`;
-      },
+      csv: startExport,
       close() {
         if (closed) return;
         closed = true;
         clearInterval(timer);
+        stopExport();
         removeWriteGuard();
         key.fill(0);
         OPEN_STORES.delete(store);

@@ -16,16 +16,17 @@ function syntheticPassword() {
 function client(origin) {
   const cookies = new Map();
   let csrf;
-  return async (method, path, body) => {
+  return async (method, path, body, { signal, raw = false } = {}) => {
     const headers = { origin, cookie: [...cookies].map(([key, value]) => `${key}=${value}`).join('; ') };
     if (csrf) headers['X-CSRF-Token'] = csrf;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const response = await fetch(origin + path, { method, headers, body: JSON.stringify(body) });
+    const response = await fetch(origin + path, { method, headers, body: JSON.stringify(body), signal });
     for (const entry of response.headers.getSetCookie()) {
       const [pair] = entry.split(';');
       const separator = pair.indexOf('=');
       cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
     }
+    if (raw) return response;
     const text = await response.text();
     const contentType = response.headers.get('content-type');
     const data = contentType?.startsWith('application/json') ? JSON.parse(text) : text;
@@ -34,7 +35,7 @@ function client(origin) {
   };
 }
 
-test('真实 HTTP 审计按角色隔离，管理员 CSV 转义公式，已知 I/O 故障阻止变更', async (t) => {
+test('真实 HTTP 审计按角色隔离，CSV 可取消且保护公式，已知 I/O 故障阻止变更', { timeout: 15_000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'amt-audit-http-'));
   let app;
   t.after(async () => {
@@ -77,7 +78,38 @@ test('真实 HTTP 审计按角色隔离，管理员 CSV 转义公式，已知 I/
   const deviceName = '=2*3,"审计设备"';
   audit.record({ type: 'device.create', user: account.username, ip: '127.0.0.1',
     deviceId: 'sample-device', deviceName, summary: '添加测试设备' });
-  const exported = await admin('GET', '/api/audit/export.csv?deviceId=sample-device');
+  const originalCsv = audit.csv;
+  let released;
+  const closed = new Promise((resolve) => { released = resolve; });
+  const observeExport = t.mock.method(audit, 'csv', (params) => {
+    const output = originalCsv(params);
+    output.once('close', released);
+    return output;
+  });
+  // 让本地 HTTP 响应在发出首块后稳定等待背压，不依赖系统套接字容量。
+  app.server.prependOnceListener('request', (_req, res) => {
+    const write = res.write.bind(res);
+    res.write = (...args) => { write(...args); return false; };
+  });
+  const download = '/api/audit/export.csv?deviceId=sample-device';
+  const controller = new AbortController();
+  try {
+    const response = await admin('GET', download, undefined, { raw: true, signal: controller.signal });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const first = await reader.read();
+    assert.match(Buffer.from(first.value).toString('utf8'), /^id,time,user,/);
+    const busy = await admin('GET', '/api/audit/export.csv');
+    assert.equal(busy.status, 429);
+    assert.equal(busy.data.error, 'rate_limited');
+    controller.abort();
+    await assert.rejects(reader.read(), { name: 'AbortError' });
+    await closed;
+  } finally {
+    controller.abort();
+    observeExport.mock.restore();
+  }
+  const exported = await admin('GET', download);
   assert.equal(exported.status, 200);
   assert.match(exported.contentType, /^text\/csv\b/);
   assert.equal(exported.disposition, 'attachment; filename="audit.csv"');

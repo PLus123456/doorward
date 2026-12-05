@@ -11,10 +11,21 @@ function showStatus(message) {
   window.go(100, 1);
 }
 
+function finishLoad() {
+  queueMicrotask(() => {
+    if (window.currentView === 100 || window.amtversion === 0 || window.amtstack?.GetPendingActions() !== 0) return;
+    for (const placeholder of document.querySelectorAll('[data-legacy-loading]')) {
+      placeholder.textContent = '没有读到此面板的设置。';
+      placeholder.removeAttribute('data-legacy-loading');
+    }
+  });
+}
+
 window.legacyPage = Object.freeze({
   panel,
   allowsPanel: (candidate) => (request.embed ? candidate === panel : LEGACY_PANELS.includes(candidate)),
   showStatus,
+  finishLoad,
   parseStorageListing,
   validStoragePath,
   eventPrefix,

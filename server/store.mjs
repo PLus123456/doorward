@@ -53,6 +53,16 @@ export function syncDirectory(directory) {
   }
 }
 
+function isSystemdCredential(path, file) {
+  const directory = process.env.CREDENTIALS_DIRECTORY;
+  if (process.platform !== 'linux' || !directory || !/^\/run\/credentials\/[^/]+\.service$/.test(directory) ||
+      path !== join(directory, 'master.key') || file.uid !== 0 || file.gid !== 0) return false;
+  // systemd 257 通过 ACL 授权服务账户读取这个由 root 所有的凭据挂载点。
+  const info = lstatSync(directory);
+  return info.isDirectory() && info.uid === 0 && info.gid === 0 &&
+    (info.mode & 0o7777) === 0o550 && realpathSync(directory) === directory;
+}
+
 export function readPrivateFile(path, { optional = false, key = false } = {}) {
   let fd;
   try {
@@ -64,8 +74,9 @@ export function readPrivateFile(path, { optional = false, key = false } = {}) {
   try {
     const info = fstatSync(fd);
     const mode = info.mode & 0o7777;
-    if (!info.isFile() || (mode !== PRIVATE_MODE && !(key && mode === 0o400))) {
-      throw new Error(key ? '主密钥必须是权限为 0600 或 0400 的普通文件' : '数据文件必须是权限为 0600 的普通文件');
+    const validMode = mode === PRIVATE_MODE || (key && (mode === 0o400 || (mode === 0o440 && isSystemdCredential(path, info))));
+    if (!info.isFile() || !validMode) {
+      throw new Error(key ? '主密钥权限须为 0600、0400 或受保护的 systemd 凭据' : '数据文件必须是权限为 0600 的普通文件');
     }
     if (key && info.size !== KEY_BYTES) throw new Error('主密钥文件必须含有 32 个原始字节');
     const value = readFileSync(fd);
@@ -327,7 +338,10 @@ export function openStore(config) {
         try {
           const draft = structuredClone(state);
           const result = run(draft);
-          if (result && typeof result.then === 'function') throw new TypeError('数据更新回调必须同步执行');
+          if (result && typeof result.then === 'function') {
+            Promise.resolve(result).catch(() => {});
+            throw new TypeError('数据更新回调必须同步执行');
+          }
           delete draft.keyId;
           const next = JSON.stringify(draft);
           if (next !== serialized) {

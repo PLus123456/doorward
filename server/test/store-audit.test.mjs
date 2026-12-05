@@ -8,6 +8,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import test from 'node:test';
 import { openAudit, verifyAudit } from '../audit.mjs';
 import { initKey, openStore, withStoreLock } from '../store.mjs';
@@ -23,6 +25,16 @@ function fixture(t, config = {}) {
 
 function auditFiles(config) {
   return readdirSync(config.dataDir).filter((name) => filePattern.test(name)).sort().map((name) => join(config.dataDir, name));
+}
+
+function logBytes(config) {
+  return auditFiles(config).reduce((bytes, file) => bytes + lstatSync(file).size, 0);
+}
+
+async function readCsv(stream) {
+  let output = '';
+  for await (const chunk of stream.setEncoding('utf8')) output += chunk;
+  return output;
 }
 
 function startFixture(t, configOptions) {
@@ -88,7 +100,10 @@ test('同步更新整体替换状态，关联数据校验和主密钥重开均�
   }), /test abort/);
   assert.throws(() => store.update(() => store.update(() => {})), /嵌套/);
   assert.throws(() => store.update(() => store.close()), /不能关闭/);
-  assert.throws(() => store.update(async (draft) => { draft.devices.push({ id: 'discard' }); }), /必须同步/);
+  assert.throws(() => store.update(async (draft) => {
+    draft.devices.push({ id: 'discard' });
+    throw new Error('test asynchronous abort');
+  }), /必须同步/);
   assert.deepEqual(store.state.devices, []);
   assert.equal(store.update((draft) => {
     draft.devices.push({ id: 'test-device', envelope });
@@ -139,7 +154,7 @@ test('数据目录跨进程互斥，进程异常结束后可以重新取得锁',
   openStore(config).close();
 });
 
-test('审计分页及筛选限制非管理员，CSV 转义并移除敏感字段', (t) => {
+test('审计分页及筛选限制非管理员，CSV 转义并移除敏感字段', async (t) => {
   const { config, audit } = startFixture(t);
   const fake = randomBytes(25).toString('base64url');
   const login = record(audit, { details: { safe: { password: fake, nested: [{ csrfToken: fake, ok: true }] }, privateCookie: fake } });
@@ -156,13 +171,101 @@ test('审计分页及筛选限制非管理员，CSV 转义并移除敏感字段'
   assert.equal(audit.query(query, null).total, 3);
   assert.equal(audit.query(new URLSearchParams('since=2099-01-01T00%3A00%3A00Z'), null).total, 0);
   assert.throws(() => audit.query(new URLSearchParams('page=0'), null), { code: 'validation' });
-  const exportCsv = audit.csv(new URLSearchParams('deviceId=example&page=2&pageSize=1'));
+  const exportCsv = await readCsv(audit.csv(new URLSearchParams('deviceId=example&page=2&pageSize=1')));
   assert.match(exportCsv, /"台式机,""一"""/);
   assert.match(exportCsv, /"'=2\*3\n第二行"/);
-  assert.ok(!audit.csv(new URLSearchParams()).includes(fake));
+  assert.ok(!(await readCsv(audit.csv(new URLSearchParams()))).includes(fake));
   assert.ok(!auditFiles(config).some((file) => readFileSync(file, 'utf8').includes(fake)));
   assert.deepEqual(login.details, { safe: { nested: [{ ok: true }] } });
   assert.deepEqual(verifyAudit(config), { records: 4, lastSequence: 4 });
+});
+
+test('CSV 快照在追加和轮转时保留原顺序及记录边界', async (t) => {
+  let now = Date.parse('2026-01-01T00:00:00.000Z');
+  t.mock.method(Date, 'now', () => now);
+  const { config, audit } = startFixture(t, { auditMaxBytes: 4096, auditRetentionDays: 1 });
+  record(audit);
+  now += day;
+  record(audit);
+  const params = new URLSearchParams();
+  const original = audit.query(params, null).items.map(({ id }) => id);
+  const paths = auditFiles(config);
+  assert.equal(paths.length, 2);
+  const csv = audit.csv(params);
+  t.after(() => csv.destroy());
+  const appended = record(audit);
+  assert.deepEqual(auditFiles(config), paths);
+  now += 2 * day;
+  record(audit);
+  assert.ok(!audit.query(params, null).items.some(({ id }) => original.includes(id)));
+  assert.ok(paths.every(existsSync));
+  assert.ok(logBytes(config) <= config.auditMaxBytes);
+
+  const rows = (await readCsv(csv)).trimEnd().split('\r\n').slice(1);
+  assert.deepEqual(rows.map((row) => row.split(',', 1)[0]), original);
+  assert.ok(rows.every((row) => !row.includes(appended.id)));
+  assert.ok(paths.every((file) => !existsSync(file)));
+  assert.ok(logBytes(config) <= config.auditMaxBytes);
+  assert.equal(verifyAudit(config).lastSequence, original.length + 2);
+});
+
+test('背压期间只允许一个 CSV 导出，中断立即释放轮转分段', async (t) => {
+  let now = Date.parse('2026-01-01T00:00:00.000Z');
+  t.mock.method(Date, 'now', () => now);
+  const { config, audit } = startFixture(t, { auditMaxBytes: 128 * 1024, auditRetentionDays: 1 });
+  const largeDetails = { blocks: Array(15).fill('测'.repeat(160)) };
+  for (let index = 0; index < 8; index++) record(audit, { details: largeDetails });
+  const [oldest] = auditFiles(config);
+  const params = new URLSearchParams();
+  const csv = audit.csv(params);
+  const released = new Promise((resolve) => csv.once('close', resolve));
+  const controller = new AbortController();
+  let started;
+  const waiting = new Promise((resolve) => { started = resolve; });
+  const sink = new Writable({ highWaterMark: 1, write() { started(); } });
+  const transfer = pipeline(csv, sink, { signal: controller.signal });
+  const aborted = assert.rejects(transfer, { name: 'AbortError' });
+  try {
+    await waiting;
+    assert.ok(sink.writableNeedDrain);
+    assert.throws(() => audit.csv(params), { status: 429, code: 'rate_limited' });
+    now += 2 * day;
+    record(audit);
+    assert.equal(verifyAudit(config).records, 1);
+    assert.ok(existsSync(oldest));
+    assert.ok(logBytes(config) <= config.auditMaxBytes);
+  } finally {
+    controller.abort();
+    await aborted;
+    await released;
+  }
+  assert.ok(!existsSync(oldest));
+  assert.ok(logBytes(config) <= config.auditMaxBytes);
+  audit.assertWritable();
+  const empty = await readCsv(audit.csv(new URLSearchParams('type=denied')));
+  assert.equal(empty.split('\r\n').length, 2);
+});
+
+test('达到物理日志上限时关闭阻塞导出，优先追加新记录', async (t) => {
+  const { config, audit } = startFixture(t, { auditMaxBytes: 64 * 1024 });
+  const largeDetails = { blocks: Array(15).fill('测'.repeat(160)) };
+  for (let index = 0; index < 8; index++) record(audit, { details: largeDetails });
+  const [oldest] = auditFiles(config);
+  const params = new URLSearchParams();
+  const csv = audit.csv(params);
+  t.after(() => csv.destroy());
+  const released = new Promise((resolve) => csv.once('close', resolve));
+  let newest;
+  for (let index = 0; index < 12; index++) {
+    newest = record(audit, { details: largeDetails });
+    assert.ok(logBytes(config) <= config.auditMaxBytes);
+  }
+  assert.ok(csv.destroyed);
+  await released;
+  assert.ok(!existsSync(oldest));
+  assert.equal(audit.query(params, null).items[0].id, newest.id);
+  assert.equal(verifyAudit(config).lastSequence, 20);
+  assert.ok((await readCsv(audit.csv(params))).includes(newest.id));
 });
 
 test('轮转维持总大小上限和验证连续性，重启清除超过保留期的数据', (t) => {

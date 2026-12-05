@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config.mjs';
 import { startServer } from './service.mjs';
@@ -12,7 +12,7 @@ export async function run() {
   process.once('SIGTERM',stop);
   process.once('SIGINT',stop);
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   run().catch(() => {
     console.error('服务未能启动，请检查配置、数据目录、主密钥和监听地址。');
     process.exitCode = 1;

@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import { createTransport, transportContext, requestPath, setHeaders, serveStatic } from './hosting.mjs';
 import { openStore } from './store.mjs';
 import { openAudit } from './audit.mjs';
@@ -56,16 +57,29 @@ function reply(res, status, object) {
 function accountPath(path) {
   return path === '/api/session' || path === '/api/auth/logout' || path.startsWith('/api/account/');
 }
-function commonRoutes(ctx, runtime) {
+async function commonRoutes(ctx, runtime) {
   const {path,method,query,user} = ctx;
   if (method === 'GET' && path === '/api/audit') {
     ctx.send(200,runtime.audit.query(query,user.role === 'admin' ? null : user.username));
   } else if (method === 'GET' && path === '/api/audit/export.csv') {
     if (user.role !== 'admin') throw forbidden();
     const csv = runtime.audit.csv(query);
-    ctx.res.setHeader('Content-Type','text/csv; charset=utf-8');
-    ctx.res.setHeader('Content-Disposition','attachment; filename="audit.csv"');
-    ctx.res.end(csv);
+    const released = new Promise(resolve => csv.once('close',resolve));
+    const stop = () => {
+      if (ctx.res.writableNeedDrain) ctx.res.destroy();
+    };
+    try {
+      ctx.res.setHeader('Content-Type','text/csv; charset=utf-8');
+      ctx.res.setHeader('Content-Disposition','attachment; filename="audit.csv"');
+      ctx.res.setTimeout(30_000,stop);
+      await pipeline(csv,ctx.res);
+    } catch (error) {
+      if (!ctx.res.destroyed || !['ERR_STREAM_PREMATURE_CLOSE','ECONNRESET'].includes(error.code)) throw error;
+    } finally {
+      ctx.res.removeListener('timeout',stop);
+      csv.destroy();
+      await released;
+    }
   } else if (method === 'GET' && path === '/api/active-sessions') {
     ctx.send(200,runtime.active.list().filter(s => user.role === 'admin' || runtime.active.owns(s.id,user.id)));
   } else if (method === 'DELETE' && /^\/api\/active-sessions\/[^/]+$/.test(path)) {
@@ -158,7 +172,7 @@ export async function launch(config, install = () => ({})) {
             }
           }
           if (api) {
-            if (await runtime.identity.handle(ctx) || commonRoutes(ctx,runtime) || await features.handle?.(ctx)) return;
+            if (await runtime.identity.handle(ctx) || await commonRoutes(ctx,runtime) || await features.handle?.(ctx)) return;
             throw missing();
           }
           if (ctx.user.role !== 'admin') throw forbidden();

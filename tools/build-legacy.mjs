@@ -21,13 +21,20 @@ function compileWsman(source) {
   source = replaceRequired(source, 'if ((data != null) && (!wsresponse || wsresponse == null) && (status == 200)) {',
     'if (wsresponse == null && status == 200) {');
   source = replaceRequired(source, "var header = xml.getElementsByTagName('Header')[0], t;\n            if (!header) header = xml.getElementsByTagName('a:Header')[0];",
-    "var header = xml.getElementsByTagNameNS('*', 'Header')[0], t;");
+    'var envelope = xml.documentElement;\n'
+    + '            if (envelope?.localName !== "Envelope" || envelope.namespaceURI !== "http://www.w3.org/2003/05/soap-envelope") return null;\n'
+    + '            var elements = Array.from(envelope.children).filter((child) => child.namespaceURI === envelope.namespaceURI);\n'
+    + "            var header = elements.find((element) => element.localName === 'Header'), t;");
   source = replaceRequired(source, "var body = xml.getElementsByTagName('Body')[0];\n            if (!body) body = xml.getElementsByTagName('a:Body')[0];",
-    "var body = xml.getElementsByTagNameNS('*', 'Body')[0];");
+    "var body = elements.find((element) => element.localName === 'Body');");
   source = source.replaceAll('header.childNodes', 'header.children').replaceAll('node.childNodes', 'node.children');
   source = source.replaceAll('body.childNodes', 'body.children');
-  source = replaceRequired(source, 'var child = node.children[i];',
-    'var child = node.children[i];\n            if (Object.hasOwn(Object.prototype, child.localName) || child.localName === "prototype") continue;');
+  for (const field of ['header', 'node']) {
+    const line = `var child = ${field}.children[i];`;
+    source = replaceRequired(source, line, line + '\n'
+      + '            if (Object.hasOwn(Object.prototype, child.localName) || child.localName === "prototype") continue;\n'
+      + '            if (/^(?:PSKPassPhrase|Password|DigestPassword|PACPassword|RSEPassword|PrivateKey)$/i.test(child.localName)) continue;');
+  }
   source = replaceRequired(source, /            if \(\(child\.attributes != null\) && \(child\.attributes\.length > 0\)\) \{[\s\S]*?^\s*\}\n\s*\}\n/m,
     '            var attributes = Array.from(child.attributes).filter((attr) => attr.namespaceURI !== "http://www.w3.org/2000/xmlns/");\n'
     + '            if (attributes.length > 0) {\n'

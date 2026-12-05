@@ -1,0 +1,44 @@
+[Unit]
+Description=AMT Console
+After=network.target
+
+[Service]
+Type=exec
+User=amt-console
+Group=amt-console
+WorkingDirectory=/opt/amt-console/current
+Environment=NODE_ENV=production
+Environment=AMT_CONSOLE_CONFIG=/etc/amt-console/config.json
+LoadCredential=master.key:/etc/amt-console/master.key
+ExecStart=/usr/bin/node /opt/amt-console/current/server/main.mjs
+ExecStartPost=/usr/bin/node /opt/amt-console/current/tools/ops/health.mjs
+TimeoutStartSec=25s
+TimeoutStopSec=15s
+Restart=on-failure
+RestartSec=3s
+
+StateDirectory=amt-console
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/tmp /var/tmp
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+# Linux 通过 AF_NETLINK 枚举本机接口，以便拒绝把跳板机本身用作 AMT 目标。
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
