@@ -1,0 +1,58 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.label {
+  font-size: var(--fs-small);
+  font-weight: 500;
+  color: var(--fg-2);
+}
+
+.fileInput {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--h-control);
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-control);
+  background: var(--panel);
+  color: var(--fg);
+  font-size: var(--fs-body);
+  cursor: pointer;
+}
+
+.fileInput::file-selector-button {
+  min-height: 34px;
+  margin-right: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.fileInput::file-selector-button:hover {
+  background: var(--well);
+}
+
+.note {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+  line-height: 1.5;
+}

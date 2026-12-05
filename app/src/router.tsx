@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate, useParams } from 'react-router-dom';
 import type { RouteObject } from 'react-router-dom';
+import { DeviceDesktopPage } from './pages/DeviceDesktop/DeviceDesktopPage';
 import { DeviceOverviewPage } from './pages/DeviceOverview/DeviceOverviewPage';
 import { DevicePlaceholderPage } from './pages/Devices/DevicePlaceholderPage';
 import { DevicesRedirectPage } from './pages/Devices/DevicesRedirectPage';
@@ -44,7 +45,7 @@ const routes: RouteObject[] = [
             path: '/devices/:id/desktop',
             element: (
               <RequireRole role="operator">
-                <DevicePlaceholderPage tab="desktop" section="远程桌面" />
+                <DeviceDesktopPage />
               </RequireRole>
             ),
           },
