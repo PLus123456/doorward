@@ -59,6 +59,8 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
         page: 1,
         pageSize: RECENT_AUDIT_PAGE_SIZE,
       }),
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
   });
 
   const role = session?.user.role;

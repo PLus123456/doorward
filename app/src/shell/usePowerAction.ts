@@ -93,6 +93,7 @@ function startPowerPoll(
         fresh.reachable !== initialReachable
       ) {
         cancelDevicePoll(device.id, task);
+        void queryClient.invalidateQueries({ queryKey: ['audit', 'recent', device.id] });
         toast.show({
           message: `${device.name} 现在是${deviceStatus(fresh).label}。`,
           tone: 'success',
@@ -150,6 +151,7 @@ export function usePowerAction(): UsePowerActionResult {
         return false;
       }
 
+      void queryClient.invalidateQueries({ queryKey: ['audit', 'recent', device.id] });
       toast.show({ message: '命令已发出，正在等状态变化。', tone: 'info' });
       startPowerPoll(device, queryClient, toast);
       return true;
