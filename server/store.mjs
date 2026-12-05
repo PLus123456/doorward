@@ -301,6 +301,7 @@ export function openStore(config) {
     }
     let closed = false;
     let updating = false;
+    let writeGuard;
 
     function assertOpen() {
       if (closed) throw new Error('数据存储已关闭');
@@ -311,9 +312,17 @@ export function openStore(config) {
         assertOpen();
         return state;
       },
+      setWriteGuard(guard) {
+        assertOpen();
+        if (typeof guard !== 'function') throw new TypeError('写入检查必须是函数');
+        if (writeGuard) throw new Error('已安装数据写入检查');
+        writeGuard = guard;
+        return () => { if (writeGuard === guard) writeGuard = undefined; };
+      },
       update(run) {
         assertOpen();
         if (updating) throw new Error('不能嵌套更新数据');
+        writeGuard?.();
         updating = true;
         try {
           const draft = structuredClone(state);
@@ -323,6 +332,7 @@ export function openStore(config) {
           const next = JSON.stringify(draft);
           if (next !== serialized) {
             const nextState = freezeJson(parseState(Buffer.from(next ?? '')));
+            writeGuard?.();
             try {
               writePrivateFile(path, `${JSON.stringify({ ...nextState, keyId })}\n`);
             } catch (error) {
@@ -369,6 +379,7 @@ export function openStore(config) {
         if (closed) return;
         if (updating) throw new Error('数据更新中不能关闭存储');
         closed = true;
+        writeGuard = undefined;
         masterKey.fill(0);
         release();
       },

@@ -47,13 +47,13 @@ test('真实 HTTP 审计按角色隔离，管理员 CSV 转义公式，已知 I/
   app = await launch(config);
   const { store, audit } = app.runtime;
   store.update((state) => { state.settings.requireTotp = false; });
-  const account = { username: 'admin_account', displayName: '测试管理员', password: syntheticPassword() };
+  const account = { username: 'adminaccount', displayName: '测试管理员', password: syntheticPassword() };
   await createFirstAdmin(app.runtime, account);
   const admin = client(app.origin);
   const viewer = client(app.origin);
   assert.equal((await admin('POST', '/api/auth/login', account)).status, 200);
   assert.equal((await admin('GET', '/api/session')).status, 200);
-  const username = 'audit_viewer';
+  const username = 'auditviewer';
   const creation = await admin('POST', '/api/users', { username, displayName: '审计读者', role: 'viewer' });
   assert.equal(creation.status, 201);
   const temporary = creation.data.tempPassword;
@@ -89,7 +89,7 @@ test('真实 HTTP 审计按角色隔离，管理员 CSV 转义公式，已知 I/
   chmodSync(auditPath, 0o400);
   assert.equal((await admin('GET', '/api/audit')).status, 503);
   chmodSync(auditPath, 0o600);
-  const blockedUser = 'blocked_account';
+  const blockedUser = 'blockedaccount';
   const blocked = await admin('POST', '/api/users', { username: blockedUser, displayName: '断言账户', role: 'viewer' });
   assert.equal(blocked.status, 503);
   assert.ok(store.state.users.every((user) => user.username !== blockedUser));

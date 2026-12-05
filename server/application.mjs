@@ -148,6 +148,7 @@ export async function launch(config, install = () => ({})) {
             sameOrigin(ctx,false);
             if (!login && !equalToken(req.headers['x-csrf-token'],ctx.session?.csrfToken)) throw csrf();
             ctx.body = await jsonBody(req,config.maxBodyBytes);
+            audit.assertWritable();
             // 读取慢请求期间，会话可能已被踢出，角色或首次设置状态也可能已经改变。
             if (!login) {
               const binding = runtime.identity.validateSession(ctx.session.id);

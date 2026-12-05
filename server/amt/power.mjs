@@ -26,9 +26,14 @@ function transitionValues(node, key) {
 }
 
 export async function readPower(channel) {
-  let association = await optional(channel.get('CIM_AssociatedPowerManagementService'));
+  const associationClass = 'CIM_AssociatedPowerManagementService';
+  let association = await optional(channel.get(associationClass));
   if (field(association, 'PowerState') === null) {
-    const services = await optional(channel.enumerate('CIM_ServiceAvailableToElement'), []);
+    const services = await optional(channel.enumerate(associationClass), []);
+    association = services.find((service) => field(service, 'PowerState') !== null) ?? association;
+  }
+  if (field(association, 'PowerState') === null) {
+    const services = await optional(channel.enumerate('CIM_ServiceAvailableToElement', [associationClass]), []);
     association = services.find((service) => field(service, 'PowerState') !== null) ?? association;
   }
   let state = powerState(integer(field(association, 'PowerState')));
@@ -106,10 +111,8 @@ async function clearBootOrder(channel) {
 export async function requestPower(channel, action) {
   const code = powerCodes.get(action);
   if (code === undefined) throw new AmtError('not_available');
-  const invokePower = async () => {
-    const result = await channel.invoke('CIM_PowerManagementService', 'RequestPowerStateChange', { PowerState: code }, { ManagedElement: managedSystem });
-    validateMethod(result, true);
-  };
+  const invokePower = () => channel.invoke('CIM_PowerManagementService', 'RequestPowerStateChange',
+    { PowerState: code }, { ManagedElement: managedSystem });
   if (!bootActions.has(action)) {
     // 先检查固件上是否已暂存危险启动选项，避免普通重启执行这些选项。
     if (action === 'on' || action === 'reset' || action === 'cycle') {
@@ -118,15 +121,20 @@ export async function requestPower(channel, action) {
         throw new AmtError('not_available', 'AMT 有待执行的高风险启动选项。');
       }
     }
-    await invokePower();
+    validateMethod(await invokePower(), true);
     return;
   }
 
   const existing = await channel.get(bootSettingsClass);
   const requested = bootOptions(existing, action);
   const neutral = bootOptions(existing, 'on');
+  const clearStagedSettings = async () => {
+    await clearBootOrder(channel).catch(() => {});
+    await channel.put(bootSettingsClass, neutral).catch(() => {});
+  };
   await clearBootOrder(channel);
   let powerSent = false;
+  let reply;
   try {
     await channel.put(bootSettingsClass, requested);
     if (action === 'reset-pxe') {
@@ -134,14 +142,17 @@ export async function requestPower(channel, action) {
     }
     validateMethod(await channel.invoke('CIM_BootService', 'SetBootConfigRole', { Role: 1 }, { BootConfigSetting: bootConfig }));
     powerSent = true;
-    await invokePower();
+    reply = await invokePower();
   } catch (error) {
     // 请求已发送但没有收到确认时，电源动作可能已经在执行。
-    if (!powerSent || error.code === 'not_available' || error instanceof SoapFault) {
-      await clearBootOrder(channel).catch(() => {});
-      await channel.put(bootSettingsClass, neutral).catch(() => {});
-    }
+    if (!powerSent || error instanceof SoapFault) await clearStagedSettings();
     if (error instanceof SoapFault && error.accessDenied) throw new AmtError('not_available', 'AMT 拒绝设置启动选项。');
+    throw error;
+  }
+  try {
+    validateMethod(reply, true);
+  } catch (error) {
+    if (integer(field(reply, 'ReturnValue')) !== null) await clearStagedSettings();
     throw error;
   }
 }

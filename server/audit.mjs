@@ -60,7 +60,8 @@ function readCheckpoint(directory, files, initialized, key) {
     const { mac, version, base, head } = JSON.parse(bytes.toString('utf8'));
     const body = { version, base, head };
     if (version === 1 && anchor(base) && anchor(head) && base.sequence <= head.sequence &&
-        matchesSignature(mac, signature(key, 'checkpoint', body))) {
+        matchesSignature(mac, signature(key, 'checkpoint', body)) &&
+        bytes.equals(Buffer.from(`${JSON.stringify({ ...body, mac })}\n`))) {
       return { base, head };
     }
   } catch {
@@ -307,6 +308,7 @@ export function openAudit(config, store) {
     if (!initialized) store.update((draft) => { draft.auditInitialized = true; });
     discard(stale);
     prune(Date.now());
+    const removeWriteGuard = store.setWriteGuard(assertWritable);
     const timer = setInterval(() => {
       if (closed || failed) return;
       try {
@@ -413,6 +415,7 @@ export function openAudit(config, store) {
         if (closed) return;
         closed = true;
         clearInterval(timer);
+        removeWriteGuard();
         key.fill(0);
         OPEN_STORES.delete(store);
       },

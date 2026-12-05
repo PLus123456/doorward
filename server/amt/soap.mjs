@@ -117,7 +117,8 @@ export class SoapFault extends AmtError {
   constructor(status, element) {
     super('amt_error');
     const fault = field(child(child(element, 'Code', ns.soap), 'Subcode', ns.soap), 'Value')?.split(':').at(-1);
-    this.unavailable = status === 400 || status === 404 || ['InvalidResourceURI', 'DestinationUnreachable', 'ActionNotSupported'].includes(fault);
+    this.unavailable = status === 400 || status === 404 ||
+      ['InvalidResourceURI', 'DestinationUnreachable', 'ActionNotSupported', 'InvalidSelectors'].includes(fault);
     this.accessDenied = status === 403 || fault === 'AccessDenied';
   }
 }
@@ -159,8 +160,9 @@ export class Wsman {
     return this.#expected(result, `${method}_OUTPUT`, resource);
   }
 
-  async enumerate(name) {
+  async enumerate(name, derivedClasses = []) {
     const resource = resourceUri(name);
+    const acceptedClasses = new Set([name, ...derivedClasses]);
     let response = await this.#call(resource, `${ns.enumeration}/Enumerate`, '<n:Enumerate/>');
     let page = this.#expected(response, 'EnumerateResponse', ns.enumeration);
     const items = [];
@@ -168,7 +170,9 @@ export class Wsman {
     try {
       for (let count = 0; count < maxEnumerationPages; count++) {
         const group = child(page, 'Items', ns.enumeration) ?? child(page, 'Items', ns.wsman);
-        items.push(...children(group, name, resource));
+        for (const item of group?.children ?? []) {
+          if (acceptedClasses.has(item.name) && item.namespace === resourceUri(item.name)) items.push(item);
+        }
         if (items.length > maxEnumerationItems) throw new AmtError('amt_error');
         const nextCursor = field(page, 'EnumerationContext');
         if (child(page, 'EndOfSequence', ns.enumeration)) {

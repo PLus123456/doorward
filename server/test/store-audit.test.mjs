@@ -229,13 +229,20 @@ test('写出故障会使审计停止服务，重新打开后按检查点继续',
   record(audit);
   const [file] = auditFiles(config);
   chmodSync(file, 0o400);
-  assert.throws(() => record(audit), { status: 503, code: 'internal' });
+  assert.throws(() => store.update((draft) => {
+    draft.settings.change = true;
+    assert.throws(() => record(audit), { status: 503, code: 'internal' });
+  }), { status: 503, code: 'internal' });
+  assert.equal(store.state.settings.change, undefined);
   chmodSync(file, 0o600);
   assert.throws(() => audit.assertWritable(), { status: 503, code: 'internal' });
   assert.throws(() => audit.csv(new URLSearchParams()), { status: 503, code: 'internal' });
+  assert.throws(() => store.update(() => assert.fail('故障后执行了更新回调')), { status: 503, code: 'internal' });
   audit.close();
+  store.update((draft) => { draft.settings.change = true; });
   const reopened = openAudit(config, store);
   t.after(() => reopened.close());
   record(reopened);
   assert.deepEqual(verifyAudit(config), { records: 2, lastSequence: 2 });
+  assert.equal(store.state.settings.change, true);
 });

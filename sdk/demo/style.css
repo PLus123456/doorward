@@ -1,0 +1,56 @@
+:root {
+    color-scheme: light;
+    font-family: system-ui, sans-serif;
+    color: #172820;
+    background: #f4f6f3;
+    line-height: 1.5;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+.wrap { width: min(1120px, 100% - 2rem); margin-inline: auto; }
+.masthead { background: #17352a; color: #f2f8f3; }
+.masthead-content, .panel-heading, .device-row, .tools {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+.masthead-content { justify-content: space-between; min-height: 4.5rem; }
+h1 { margin: 0; font-size: clamp(1.15rem, 4vw, 1.6rem); }
+h2 { margin: 0; font-size: 1.06rem; }
+p { margin: 0; }
+.warning { margin: 1rem 0; padding: 0.5rem 0.75rem; color: #64331a; background: #fff1d4; border-radius: 6px; }
+#access-status { margin: 1rem 0; color: #46554b; }
+.panel { min-width: 0; border: 1px solid #d8e1d8; border-radius: 10px; padding: 1rem; background: #fff; margin-bottom: 1rem; }
+#access-panel, #recovery-panel { max-width: 32rem; }
+#recovery-codes { margin: 0.6rem 0; }
+.device-row, .panel-heading { margin-bottom: 0.75rem; }
+.panel-heading { justify-content: space-between; align-items: baseline; }
+.tools { margin-top: 0.75rem; }
+.tools label { margin-left: 0.25rem; }
+.link-status, .muted, .stats { color: #46554b; font-size: 0.875rem; }
+.link-status[data-state="connected"] { color: #146446; }
+.stats:not(:empty) { margin-top: 0.5rem; font-variant-numeric: tabular-nums; }
+.screen { display: grid; justify-items: center; min-height: 9rem; background: #101512; border-radius: 6px; overflow: hidden; }
+.screen canvas { display: block; max-width: 100%; height: auto; align-self: center; background: #000; }
+.screen canvas:focus-visible, .terminal > div:focus-visible { outline: 2px solid #85c9a6; outline-offset: -2px; }
+.terminal { justify-items: stretch; height: 15rem; }
+.terminal > div { padding: 0.5rem 0.6rem; }
+.lower-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 1rem; }
+
+button, input, select { font: inherit; color: inherit; min-height: 2.1rem; }
+button, input:not([type="file"]):not([type="checkbox"]), select { border: 1px solid #bac9bf; border-radius: 6px; padding: 0.25rem 0.65rem; background: #fff; }
+button { cursor: pointer; }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { border-color: #166649; color: #fff; background: #166649; }
+form { margin-top: 0.75rem; }
+form label { display: block; margin-top: 0.5rem; }
+form > input { display: block; width: 100%; margin-top: 0.25rem; }
+form > button, #totp-setup-button, form > p { margin-top: 0.75rem; }
+.check { display: inline-flex; align-items: center; gap: 0.25rem; }
+
+@media (max-width: 700px) {
+    .lower-grid { grid-template-columns: 1fr; gap: 0; }
+}

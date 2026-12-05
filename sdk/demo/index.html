@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AMT 浏览器 SDK 演示</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./demo.js"></script>
+</head>
+<body>
+    <header class="masthead">
+        <div class="wrap masthead-content">
+            <h1>AMT 浏览器 SDK 演示</h1>
+            <button id="logout" type="button" hidden>退出登录</button>
+        </div>
+    </header>
+    <main class="wrap">
+        <p id="http-warning" class="warning" hidden>当前连接使用明文 HTTP。</p>
+        <p id="access-status" role="status">正在检查登录状态…</p>
+
+        <section id="access-panel" class="panel" aria-label="访问演示">
+            <form id="login-form" hidden>
+                <h2>登录</h2>
+                <label for="username">用户名</label>
+                <input id="username" autocomplete="username" required>
+                <label for="password">密码</label>
+                <input id="password" type="password" autocomplete="current-password" required>
+                <button type="submit">登录</button>
+            </form>
+            <form id="totp-form" hidden>
+                <h2>两步验证</h2>
+                <label for="login-code">验证码或恢复码</label>
+                <input id="login-code" autocomplete="one-time-code" required>
+                <button type="submit">验证</button>
+            </form>
+            <form id="change-password-form" hidden>
+                <h2>更改临时密码</h2>
+                <label for="current-password">当前密码</label>
+                <input id="current-password" type="password" autocomplete="current-password" required>
+                <label for="new-password">新密码</label>
+                <input id="new-password" type="password" autocomplete="new-password" minlength="10" required>
+                <button type="submit">更改密码</button>
+            </form>
+            <section id="totp-setup" hidden>
+                <h2>设置两步验证</h2>
+                <button id="totp-setup-button" type="button">生成设置密钥</button>
+                <form id="totp-setup-form" hidden>
+                    <p>在验证器中手动添加这个密钥，然后输入验证器生成的六位验证码。</p>
+                    <p><code id="setup-secret"></code></p>
+                    <label for="setup-code">六位验证码</label>
+                    <input id="setup-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+                    <button type="submit">启用两步验证</button>
+                </form>
+            </section>
+        </section>
+
+        <section id="recovery-panel" class="panel" hidden>
+            <h2>保存恢复码</h2>
+            <p>每个恢复码只能使用一次。这些恢复码只显示这一次。</p>
+            <pre id="recovery-codes"></pre>
+            <button id="dismiss-recovery" type="button">已保存</button>
+        </section>
+
+        <div id="workspace" hidden>
+            <div class="device-row">
+                <label for="device">设备</label>
+                <select id="device"></select>
+                <button id="reload-devices" type="button">刷新</button>
+            </div>
+
+            <section class="panel" aria-labelledby="desktop-heading">
+                <div class="panel-heading">
+                    <h2 id="desktop-heading">远程桌面</h2>
+                    <p id="desktop-status" class="link-status" role="status">未连接</p>
+                </div>
+                <div class="screen">
+                    <canvas id="desktop-canvas" width="640" height="384" tabindex="0" aria-label="远程桌面画面"></canvas>
+                </div>
+                <form id="consent-form" hidden>
+                    <label for="consent-code">对面屏幕显示的六位数字</label>
+                    <input id="consent-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required>
+                    <div class="tools">
+                        <button type="submit">确定</button>
+                        <button id="cancel-consent" type="button">取消</button>
+                    </div>
+                </form>
+                <div class="tools">
+                    <button id="connect-desktop" class="primary" type="button">连接远程桌面</button>
+                    <button id="close-desktop" type="button" disabled>断开</button>
+                    <button id="send-cad" type="button" disabled>Ctrl+Alt+Del</button>
+                    <button id="save-screenshot" type="button" disabled>截图</button>
+                    <label for="desktop-quality">画质</label>
+                    <select id="desktop-quality">
+                        <option value="color64k">64k 色</option>
+                        <option value="color256">256 色</option>
+                        <option value="gray">灰度</option>
+                    </select>
+                    <label class="check"><input id="view-only" type="checkbox">只看</label>
+                </div>
+                <p id="desktop-stats" class="stats" aria-label="远程桌面流量"></p>
+            </section>
+
+            <div class="lower-grid">
+                <section class="panel" aria-labelledby="terminal-heading">
+                    <div class="panel-heading">
+                        <h2 id="terminal-heading">串口终端</h2>
+                        <p id="terminal-status" class="link-status" role="status">未连接</p>
+                    </div>
+                    <div id="terminal-view" class="screen terminal" aria-label="串口终端画面"></div>
+                    <div class="tools">
+                        <button id="connect-terminal" class="primary" type="button">连接串口终端</button>
+                        <button id="close-terminal" type="button" disabled>断开</button>
+                        <button id="send-interrupt" type="button" disabled>Ctrl+C</button>
+                    </div>
+                    <p id="terminal-stats" class="stats" aria-label="串口终端流量"></p>
+                </section>
+
+                <section class="panel" aria-labelledby="media-heading">
+                    <div class="panel-heading">
+                        <h2 id="media-heading">挂载镜像</h2>
+                        <p id="media-status" class="link-status" role="status">未连接</p>
+                    </div>
+                    <form id="media-form">
+                        <label for="cdrom">光盘镜像（.iso）</label>
+                        <input id="cdrom" type="file" accept=".iso">
+                        <label for="floppy">软盘镜像（.img）</label>
+                        <input id="floppy" type="file" accept=".img">
+                        <p class="muted">镜像文件留在这台电脑上，对面读到哪里传到哪里。</p>
+                        <div class="tools">
+                            <button id="mount-media" class="primary" type="submit">挂载</button>
+                            <button id="close-media" type="button" disabled>卸载</button>
+                        </div>
+                    </form>
+                    <p id="media-stats" class="stats" aria-label="镜像流量"></p>
+                </section>
+            </div>
+        </div>
+    </main>
+</body>
+</html>

@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { startFakeAmt } from '../../tools/fake-amt.mjs';
 import { AmtClient, availablePowerActions, invokeConsent, readConsent } from '../amt/client.mjs';
 import { digestAuthorization, parseDigest } from '../amt/digest.mjs';
-import { parseSoap } from '../amt/soap.mjs';
+import { field, parseSoap, Wsman } from '../amt/soap.mjs';
 import { requestAmtStorage, requestWsman } from '../amt/transport.mjs';
 
 async function localPath(t) {
@@ -109,6 +109,21 @@ test('missing optional WS-Man classes keep overview fields unknown', async (t) =
   assert.deepEqual(await readConsent({ resolveTarget: () => target }), { required: 'unknown', state: null });
 });
 
+test('older firmware can enumerate the power association through its base class', async (t) => {
+  const { client, ref } = await fixture(t, { initialPowerState: 'sleep', omitClasses: ['CIM_AssociatedPowerManagementService'] });
+  const status = await client.probe(ref);
+  assert.equal(status.powerState, 'sleep');
+  assert.deepEqual(availablePowerActions(status.powerState, status.powerCapabilities), ['on', 'cycle']);
+});
+
+test('a rejected power command clears the staged one-time boot settings', async (t) => {
+  const { client, ref, target } = await fixture(t, { initialPowerState: 'off' });
+  await assert.rejects(client.power(ref, 'reset-bios'), { code: 'not_available' });
+  const settings = await new Wsman({ resolveTarget: () => target }).get('AMT_BootSettingData');
+  assert.equal(field(settings, 'BIOSSetup'), 'false');
+  assert.equal((await client.probe(ref, { powerOnly: true })).powerState, 'off');
+});
+
 test('consent requires the matching six-digit code from the simulated device', async (t) => {
   const first = String(randomInt(0, 1_000_000)).padStart(6, '0');
   const other = String((Number(first) + 1) % 1_000_000).padStart(6, '0');
@@ -194,5 +209,6 @@ test('Digest storage transport limits the local storage API paths and methods', 
   assert.equal((await requestAmtStorage({ resolveTarget, method: 'DELETE', path: item })).status, 200);
   await assert.rejects(requestAmtStorage({ resolveTarget, method: 'GET', path: '/wsman' }), { code: 'amt_error' });
   await assert.rejects(requestAmtStorage({ resolveTarget, method: 'GET', path: `${item}?append=` }), { code: 'amt_error' });
+  await assert.rejects(requestAmtStorage({ resolveTarget, method: 'GET', path: `${item}\n` }), { code: 'amt_error' });
   await assert.rejects(requestAmtStorage({ resolveTarget, method: 'PUT', path: item, body: Buffer.alloc(7001) }), { code: 'amt_error' });
 });

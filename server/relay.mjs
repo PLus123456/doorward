@@ -123,7 +123,6 @@ export function createRelay(runtime) {
       throw new ApiError(422, 'validation', '请提供有效的设备编号和连接类型。');
     }
     if (!canUse(ctx.user.role, kind)) throw forbidden();
-    destination(deviceId, kind);
     const now = Date.now();
     let userTickets = 0;
     for (const [key, ticket] of tickets) {
@@ -133,6 +132,7 @@ export function createRelay(runtime) {
     if (tickets.size >= maxPendingTickets || userTickets >= maxPendingPerUser) {
       throw new ApiError(429, 'rate_limited', '待使用的连接票据过多，请稍后再试。', { retryAfterSec: Math.ceil(limits.ticketMs / 1000) });
     }
+    destination(deviceId, kind);
     const ticket = randomBytes(32).toString('base64url');
     const expiresAt = now + limits.ticketMs;
     tickets.set(ticketHash(ticket), { deviceId, kind, userId: ctx.user.id, sessionId: ctx.session.id,
@@ -301,6 +301,7 @@ export function createRelay(runtime) {
     function authorize() {
       if (closing) return false;
       try {
+        runtime.audit.assertWritable();
         const current = runtime.identity.validateSession(sessionId)?.user;
         if (current?.id === userId && !current.mustChangePassword && !current.mustEnrollTotp && canUse(current.role, kind)) return true;
         close('denied');

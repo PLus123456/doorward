@@ -23,7 +23,7 @@ export class AmtError extends Error {
 
 function connectionOptions(target) {
   if (target.socketPath !== undefined) {
-    if (!isAbsolute(target.socketPath) || target.tls === true) throw new AmtError('device_unreachable');
+    if (typeof target.socketPath !== 'string' || !isAbsolute(target.socketPath) || target.tls === true) throw new AmtError('device_unreachable');
     return { socketPath: target.socketPath };
   }
   const { host, port } = target;
@@ -85,6 +85,7 @@ async function targetFor(resolveTarget) {
 }
 
 async function withDigest({ resolveTarget, body, timeoutMs = 3500, signal }, command) {
+  if (!Buffer.isBuffer(body) && typeof body !== 'string') throw new AmtError('amt_error');
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
   if (bytes.length > maxBodyBytes) throw new AmtError('amt_error');
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -116,8 +117,9 @@ export function requestWsman(options) {
 }
 
 export async function requestAmtStorage({ method, path, body = Buffer.alloc(0), ...options }) {
+  if (typeof path !== 'string' || /[\s]/.test(path) || (!Buffer.isBuffer(body) && typeof body !== 'string')) throw new AmtError('amt_error');
   const storageIndex = method === 'GET' && ['/amt-storage/', '/amt-storage/index.htm', '/amt-storage/logon.htm'].includes(path);
-  const entry = method === 'PUT' && typeof path === 'string' ? path.replace(/\?append=$/, '') : path;
+  const entry = method === 'PUT' ? path.replace(/\?append=$/, '') : path;
   const storageItem = ['GET', 'PUT', 'DELETE'].includes(method) && storageEntryPath.test(entry);
   if ((!storageIndex && !storageItem) || (method !== 'PUT' && body.length !== 0) || Buffer.byteLength(body) > 7000) {
     throw new AmtError('amt_error');

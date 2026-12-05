@@ -87,7 +87,7 @@ async function fixture(t) {
     assert.equal((await call('GET', '/api/session')).status, 200);
     return call;
   }
-  return { app, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir };
+  return { app, fake, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir };
 }
 
 async function waitForPower(apiCall, state) {
@@ -103,7 +103,7 @@ async function waitForPower(apiCall, state) {
 }
 
 test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权限及状态按契约返回', async t => {
-  const { app, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir } = await fixture(t);
+  const { app, fake, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir } = await fixture(t);
   const { active, audit, devices, store } = app.runtime;
   const input = { name: '演示设备', host, amtUser: username, amtPassword };
   assert.equal((await makeApi()('GET', '/api/devices')).status, 401);
@@ -250,6 +250,18 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
   assert.equal(stale.status, 403);
   assert.equal(stale.data.error, 'reauth_required');
   assert.equal((await admin('PATCH', path, { note: '会话仍可编辑备注' })).status, 200);
+
+  const lastGood = (await viewer('GET', path + '?fresh=1')).data;
+  await fake.close();
+  const disconnected = await viewer('GET', path + '/hardware');
+  assert.equal(disconnected.status, 502);
+  assert.equal(disconnected.data.error, 'device_unreachable');
+  const offline = (await viewer('GET', path + '?fresh=1')).data;
+  assert.equal(offline.reachable, false);
+  assert.deepEqual(offline.power, lastGood.power);
+  assert.equal(offline.overview, null);
+  assert.ok(offline.overviewError);
+
   assert.equal((await admin('DELETE', path)).status, 204);
   assert.equal((await viewer('GET', path)).status, 404);
 

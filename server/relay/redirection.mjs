@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import net from 'node:net';
+import { isAbsolute } from 'node:path';
 import tls from 'node:tls';
 
 const startPackets = {
@@ -53,10 +54,6 @@ function desktopFrameLength(frame) {
     case 3: return 10; // FramebufferUpdateRequest
     case 4: return 8; // KeyEvent
     case 5: return 6; // PointerEvent
-    case 6: { // ClientCutText
-      if (frame.length < 8 || frame.readUInt32BE(4) > 65536) throw invalid;
-      return 8 + frame.readUInt32BE(4);
-    }
     default: throw invalid;
   }
 }
@@ -75,7 +72,6 @@ function mediaFrameLength(frame) {
       throw invalid;
     }
     case 0x51: return 31; // CommandEndResponse
-    case 0x52: return 31; // GetDataFromHost
     case 0x54: { // DataToHost
       if (frame.length < 11 || frame.readUInt16LE(9) > 8192) throw invalid;
       return 34 + frame.readUInt16LE(9);
@@ -85,12 +81,14 @@ function mediaFrameLength(frame) {
 }
 
 function dial(target) {
-  if (!net.isIP(target.host)) throw invalid;
-  if (target.socketPath) {
-    if (target.tls) throw invalid;
+  const family = net.isIP(target.host);
+  if (!family) throw invalid;
+  if (target.socketPath !== undefined) {
+    if (target.tls || !isAbsolute(target.socketPath)) throw invalid;
     return net.createConnection({ path: target.socketPath });
   }
-  const endpoint = { host: target.host, port: target.port, family: net.isIP(target.host) };
+  if (!Number.isInteger(target.port) || target.port < 1 || target.port > 65535) throw invalid;
+  const endpoint = { host: target.host, port: target.port, family };
   return target.tls ? tls.connect(endpoint) : net.createConnection(endpoint);
 }
 

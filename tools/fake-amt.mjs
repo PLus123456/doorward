@@ -248,7 +248,8 @@ export async function startFakeAmt({
     enumerations.delete(cursor);
     if (method === 'Release') return sendSoap(response, '<n:ReleaseResponse/>');
 
-    const item = instance(name, list.items.shift());
+    const itemName = name === 'CIM_ServiceAvailableToElement' ? 'CIM_AssociatedPowerManagementService' : name;
+    const item = instance(itemName, list.items.shift());
     const next = list.items.length ? randomBytes(12).toString('hex') : null;
     if (next) enumerations.set(next, list);
     const more = next ? `<n:EnumerationContext>${next}</n:EnumerationContext>` : '<n:EndOfSequence/>';
