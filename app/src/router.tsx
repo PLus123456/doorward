@@ -2,12 +2,13 @@ import { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate, useParams } from 'react-router-dom';
 import type { RouteObject } from 'react-router-dom';
 import { AuditPage } from './pages/Audit/AuditPage';
+import { DeviceAdvancedPage } from './pages/DeviceAdvanced/DeviceAdvancedPage';
+import { DeviceAdvancedPanelPage } from './pages/DeviceAdvanced/DeviceAdvancedPanelPage';
 import { DeviceDesktopPage } from './pages/DeviceDesktop/DeviceDesktopPage';
 import { DeviceHardwarePage } from './pages/DeviceHardware/DeviceHardwarePage';
 import { DeviceLogsPage } from './pages/DeviceLogs/DeviceLogsPage';
 import { DeviceOverviewPage } from './pages/DeviceOverview/DeviceOverviewPage';
 import { DeviceTerminalPage } from './pages/DeviceTerminal/DeviceTerminalPage';
-import { DevicePlaceholderPage } from './pages/Devices/DevicePlaceholderPage';
 import { DevicesRedirectPage } from './pages/Devices/DevicesRedirectPage';
 import { LoginPage } from './pages/Login/LoginPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
@@ -77,7 +78,7 @@ const routes: RouteObject[] = [
             path: '/devices/:id/advanced',
             element: (
               <RequireRole role="admin">
-                <DevicePlaceholderPage tab="advanced" section="高级" />
+                <DeviceAdvancedPage />
               </RequireRole>
             ),
           },
@@ -85,7 +86,7 @@ const routes: RouteObject[] = [
             path: '/devices/:id/advanced/:panel',
             element: (
               <RequireRole role="admin">
-                <DevicePlaceholderPage tab="advanced" section="高级子页" />
+                <DeviceAdvancedPanelPage />
               </RequireRole>
             ),
           },

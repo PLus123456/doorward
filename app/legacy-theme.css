@@ -1,0 +1,330 @@
+/*
+ * amt-console 原版界面（MeshCommander）换皮样式表
+ * 由后端构建脚本注入 /legacy/ 页面，使底色、字色、按钮、表单、表格与弹窗接近 tokens.css 的工作区风格。
+ * 约束：仅覆盖颜色、字体、边框、圆角、阴影与间距；不隐藏任何功能，不改变原有布局结构。
+ */
+
+body {
+  font-family: -apple-system, 'SF Pro Text', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  color: #15181D;
+  background: #F6F7F8;
+  -webkit-font-smoothing: antialiased;
+}
+
+.spread {
+  background-color: #F6F7F8;
+}
+
+#id_mainarea_pad {
+  padding: 16px 20px !important;
+  color: #15181D;
+}
+
+/* ── 标题与文本 ── */
+
+h1 {
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 700;
+  color: #15181D;
+  margin: 0 0 12px 0;
+}
+
+h2 {
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 700;
+  color: #15181D;
+  margin: 14px 0 8px 0;
+}
+
+p {
+  color: #454B55;
+  margin: 4px 0;
+}
+
+a:link,
+a:visited {
+  color: #0F766E;
+  text-decoration: none;
+  font-weight: 500;
+}
+
+a:hover {
+  color: #15181D;
+  text-decoration: underline;
+}
+
+.warn {
+  color: #B42318;
+  font-weight: 600;
+}
+
+.tm {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', monospace;
+  font-size: 12px;
+  color: #5E6570;
+}
+
+/* ── 原版顶栏与侧栏（非嵌入时保持视觉协调，不隐藏） ── */
+
+.header {
+  background: #171A1F;
+  border-bottom: 1px solid #2C313A;
+}
+
+.progressbar {
+  background: #2DD4BF;
+}
+
+.top1 {
+  color: #E8EAED;
+  font-weight: 700;
+}
+
+.top2 {
+  color: #B4B9C2;
+}
+
+.navbar {
+  background: #171A1F;
+  border-right: 1px solid #2C313A;
+}
+
+.nav1,
+.nav2 {
+  color: #E8EAED;
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.nav1:hover,
+.nav2:hover {
+  background: #2A3038;
+}
+
+/* ── 面板与表格 ── */
+
+.log,
+.log1 {
+  background: #FFFFFF;
+  border: 1px solid #E3E5E8;
+  border-radius: 12px !important;
+  border-collapse: separate;
+  border-spacing: 0;
+  color: #15181D;
+}
+
+.log tbody tr:nth-child(odd) {
+  background: #F6F7F8;
+}
+
+th {
+  font-size: 12px;
+  font-weight: 600;
+  color: #5E6570;
+  background: #F6F7F8;
+  padding: 8px 12px;
+  border-bottom: 1px solid #E3E5E8;
+  text-align: left;
+}
+
+th:hover {
+  background: #E6E8EB;
+  color: #15181D;
+}
+
+td {
+  font-size: 14px;
+  color: #15181D;
+  padding: 8px 12px;
+}
+
+.r {
+  font-size: 14px;
+}
+
+.r0 {
+  background: #FFFFFF;
+}
+
+.r1,
+.r3 {
+  border-bottom: 1px solid #E3E5E8;
+}
+
+.r3:hover {
+  background-color: #E0F2F0;
+}
+
+.itemBar {
+  padding: 10px 14px;
+  margin-top: 8px;
+  border: 1px solid #E3E5E8;
+  border-radius: 10px;
+  background-color: #FFFFFF;
+  color: #15181D;
+}
+
+.itemBar:hover {
+  border-color: #C5CAD1;
+  background-color: #E0F2F0;
+}
+
+.computeritem {
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+
+.computeritem:hover {
+  background-color: #E0F2F0;
+}
+
+.computeritemcir {
+  border-radius: 999px;
+}
+
+.timer {
+  border: 1px solid #0F766E;
+  background-color: #E0F2F0;
+  color: #0F766E;
+  border-radius: 8px;
+}
+
+/* ── 按钮与表单控件 ── */
+
+button,
+input[type='button'],
+input[type='submit'],
+input[type='reset'] {
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid #C5CAD1;
+  border-radius: 10px;
+  background: #FFFFFF;
+  color: #15181D;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled),
+input[type='button']:hover:not(:disabled),
+input[type='submit']:hover:not(:disabled),
+input[type='reset']:hover:not(:disabled) {
+  border-color: #0F766E;
+  background: #E0F2F0;
+  color: #0F766E;
+}
+
+button:disabled,
+input[type='button']:disabled,
+input[type='submit']:disabled,
+input[type='reset']:disabled {
+  background: #ECEEF0;
+  border-color: #E3E5E8;
+  color: #7B828E;
+  cursor: not-allowed;
+}
+
+input[type='text'],
+input[type='password'],
+input[type='number'],
+input[type='email'],
+input[type='url'],
+select,
+textarea {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #15181D;
+  background: #FFFFFF;
+  border: 1px solid #C5CAD1;
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #5E6570;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: #0F766E;
+}
+
+:focus-visible {
+  outline: 2px solid #0F766E;
+  outline-offset: 2px;
+}
+
+/* ── 脚本编辑器与 WS-Man 浏览器等宽区域 ── */
+
+#scriptarea,
+#compiledarea,
+#console,
+#variables,
+#blocks,
+#scriptblocks,
+#id_wsresults,
+#id_QuerySelect,
+#id_d2realms {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', monospace !important;
+  font-size: 13px;
+  background-color: #FFFFFF;
+  color: #15181D;
+  border: 1px solid #C5CAD1 !important;
+  border-radius: 10px;
+  padding: 8px 10px !important;
+}
+
+/* ── 弹窗与右键菜单 ── */
+
+#dialog {
+  background-color: #FFFFFF !important;
+  color: #15181D;
+  border: 1px solid #E3E5E8;
+  border-radius: 14px !important;
+  box-shadow: 0 24px 64px rgba(21, 24, 29, 0.24) !important;
+  font-family: -apple-system, 'SF Pro Text', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif !important;
+}
+
+#dialog > div:first-child {
+  background-color: #171A1F !important;
+  color: #E8EAED !important;
+  border-radius: 14px 14px 0 0 !important;
+}
+
+#id_dialogtitle {
+  padding: 12px 16px !important;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+#id_dialogclose {
+  padding: 8px 10px !important;
+  color: #E8EAED;
+}
+
+.contextMenu {
+  background: #FFFFFF;
+  border: 1px solid #E3E5E8;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(21, 24, 29, 0.18);
+  padding: 6px;
+}
+
+.cmtext {
+  color: #15181D;
+  border-radius: 8px;
+}
+
+.cmtext:hover {
+  background: #E0F2F0;
+  color: #0F766E;
+}
