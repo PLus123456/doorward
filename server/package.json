@@ -1,47 +1,19 @@
 {
-  "version": "0.9.5-a",
-  "author": {
-    "email": "ysainthilaire@hotmail.com",
-    "name": "Ylian Saint-Hilaire"
-  },
-  "bin": {
-    "meshcommander": "./bin/meshcommander"
+  "name": "amt-console",
+  "version": "1.0.0",
+  "private": true,
+  "description": "带身份验证和操作记录的 Intel AMT 管理控制台",
+  "license": "Apache-2.0",
+  "engines": { "node": ">=20.19.2" },
+  "scripts": {
+    "start": "node main.mjs",
+    "test": "node --test test/*.test.mjs",
+    "build": "node ../tools/build-legacy.mjs",
+    "demo": "node ../tools/demo.mjs"
   },
   "dependencies": {
-    "express": "^4.13.4",
-    "express-ws": "^2.0.0",
-    "minimist": "^1.2.0"
-  },
-  "description": "MeshCommander web server",
-  "files": [
-    "*.js",
-    "license.txt",
-    "readme.txt",
-    "public",
-    "bin"
-  ],
-  "homepage": "http://meshcommander.com",
-  "keywords": [
-    "Intel Active Management Technology",
-    "Remote Management",
-    "Intel AMT",
-    "Active Management",
-    "Remote Desktop"
-  ],
-  "license": "Apache-2.0",
-  "main": "meshcommander.js",
-  "maintainers": [
-    {
-      "email": "ysainthilaire@hotmail.com",
-      "name": "ysainthilaire"
-    }
-  ],
-  "name": "meshcommander",
-  "optionalDependencies": {},
-  "readme": "readme.txt",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Ylianst/MeshCommander.git"
-  },
-  "scripts": {}
+    "qrcode-generator": "2.0.4",
+    "saxes": "6.0.0",
+    "ws": "8.23.1"
+  }
 }
