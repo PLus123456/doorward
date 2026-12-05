@@ -5,7 +5,9 @@ import { RouterProvider } from 'react-router-dom';
 import './styles/tokens.css';
 import './styles/base.css';
 import { setApi } from './api';
+import { setAuthHandlers } from './api/client';
 import { setSdk } from './sdk';
+import { SESSION_QUERY_KEY } from './shell/session';
 import { ToastProvider } from './ui';
 import { router } from './router';
 
@@ -15,6 +17,35 @@ export const queryClient = new QueryClient({
       retry: false,
       refetchOnWindowFocus: false,
     },
+  },
+});
+
+// 注册全局 401 会话过期与 403 首次设置拦截
+setAuthHandlers({
+  onUnauthorized: () => {
+    const hadSession = Boolean(queryClient.getQueryData(SESSION_QUERY_KEY));
+    queryClient.removeQueries();
+
+    const loc = router.state.location;
+    if (loc.pathname === '/login') {
+      return;
+    }
+    const from = `${loc.pathname}${loc.search}`;
+    const sp = new URLSearchParams();
+    if (from && from !== '/' && from !== '/setup') {
+      sp.set('from', from);
+    }
+    if (hadSession) {
+      sp.set('expired', '1');
+    }
+    const qs = sp.toString();
+    void router.navigate(qs ? `/login?${qs}` : '/login', { replace: true });
+  },
+  onSetupRequired: () => {
+    void queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
+    if (router.state.location.pathname !== '/setup') {
+      void router.navigate('/setup', { replace: true });
+    }
   },
 });
 
