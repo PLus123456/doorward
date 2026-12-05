@@ -1461,7 +1461,7 @@ inf_leave: for (;;) {
 						state.head.extra += strm.input_data.substring(
 							s.next, s.next + (len + copy > state.head.extra_max ?
 											  state.head.extra_max - len : copy));
-						
+
                     }
                     if (state.flags & 0x0200)
                         state.check = strm.checksum_function(state.check, strm.input_data, s.next, copy);

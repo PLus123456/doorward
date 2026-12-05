@@ -1,0 +1,17 @@
+.legacy-loading #id_topheader,
+.legacy-embedded #id_topheader,
+.legacy-embedded #id_leftbar {
+    display: none !important;
+}
+
+#id_mainarea_pad {
+    max-height: 100%;
+    box-sizing: border-box;
+    overflow-y: auto;
+}
+
+.legacy-embedded #id_mainarea,
+.legacy-embedded #id_messageview {
+    top: 0;
+    left: 0;
+}
