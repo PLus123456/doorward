@@ -1,0 +1,38 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.hostPortRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px;
+  gap: 12px;
+}
+
+.authRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 480px) {
+  .hostPortRow,
+  .authRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.alert {
+  padding: 10px 12px;
+  border-radius: var(--r-control);
+  background: var(--red-wash);
+  color: var(--red);
+  font-size: var(--fs-small);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

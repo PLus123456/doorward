@@ -1,0 +1,220 @@
+.rail {
+  flex: none;
+  width: var(--w-rail);
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  padding: 16px 12px;
+  background: var(--rail);
+  color: var(--rail-fg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.brand {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+}
+
+.brandIcon {
+  color: var(--rail-accent);
+}
+
+.brandTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.deviceNav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sectionLabel {
+  padding: 4px 8px;
+  font-size: var(--fs-label);
+  color: var(--rail-fg-2);
+}
+
+.skeletonList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.deviceNav .railSkeleton {
+  background: var(--rail-active);
+}
+
+.deviceError {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+}
+
+.deviceErrorText {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--rail-fg-2);
+}
+
+.deviceItem {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--h-rail-item);
+  padding: 8px 12px;
+  border-radius: var(--r-control);
+}
+
+.deviceItem:hover {
+  background: var(--rail-active);
+}
+
+.dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.deviceMeta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.deviceName {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deviceHost {
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+  color: var(--rail-fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.deviceStatus {
+  margin-left: auto;
+  font-size: var(--fs-mono);
+  white-space: nowrap;
+}
+
+.addBtn {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--h-control);
+  padding: 0 12px;
+  border: 1px dashed var(--rail-line-2);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--rail-fg);
+  font-weight: 500;
+}
+
+.addBtn:hover {
+  background: var(--rail-active);
+}
+
+.bottom {
+  flex: none;
+  padding-top: 12px;
+  border-top: 1px solid var(--rail-line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bottomNav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navLink {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--h-control);
+  padding: 0 12px;
+  border-radius: var(--r-control);
+  color: var(--rail-fg);
+  font-weight: 500;
+}
+
+.navLink:hover {
+  background: var(--rail-active);
+}
+
+.activeItem {
+  background: var(--rail-active);
+  color: var(--accent-fg);
+}
+
+.userRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--h-control);
+  padding: 0 0 0 12px;
+  font-size: var(--fs-small);
+  color: var(--rail-fg-2);
+}
+
+.userLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logoutBtn {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--h-control);
+  height: var(--h-control);
+  border-radius: var(--r-control);
+  background: transparent;
+  border: 0;
+  color: var(--rail-fg);
+}
+
+.logoutBtn:hover:not(:disabled) {
+  background: var(--rail-active);
+}
+
+@media (max-width: 832px) {
+  .rail {
+    width: 100%;
+    position: static;
+    height: auto;
+  }
+
+  .deviceNav {
+    flex: none;
+    overflow-y: visible;
+  }
+}

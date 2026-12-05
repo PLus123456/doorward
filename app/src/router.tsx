@@ -1,9 +1,12 @@
 import { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate, useParams } from 'react-router-dom';
 import type { RouteObject } from 'react-router-dom';
+import { DevicePlaceholderPage } from './pages/Devices/DevicePlaceholderPage';
+import { DevicesRedirectPage } from './pages/Devices/DevicesRedirectPage';
 import { LoginPage } from './pages/Login/LoginPage';
 import { PlaceholderPage } from './pages/PlaceholderPage';
 import { SetupPage } from './pages/Setup/SetupPage';
+import { AppShell } from './shell/AppShell';
 import { RequireAuth } from './shell/RequireAuth';
 import { RequireRole } from './shell/RequireRole';
 
@@ -30,69 +33,74 @@ const routes: RouteObject[] = [
   {
     element: <RequireAuth />,
     children: [
-      { path: '/devices', element: <PlaceholderPage title="设备" /> },
-      { path: '/devices/:id', element: <DeviceIndexRedirect /> },
-      { path: '/devices/:id/overview', element: <PlaceholderPage title="概览" /> },
       {
-        path: '/devices/:id/desktop',
-        element: (
-          <RequireRole role="operator">
-            <PlaceholderPage title="远程桌面" />
-          </RequireRole>
-        ),
-      },
-      {
-        path: '/devices/:id/terminal',
-        element: (
-          <RequireRole role="operator">
-            <PlaceholderPage title="串口终端" />
-          </RequireRole>
-        ),
-      },
-      { path: '/devices/:id/hardware', element: <PlaceholderPage title="硬件" /> },
-      { path: '/devices/:id/logs', element: <PlaceholderPage title="日志" /> },
-      {
-        path: '/devices/:id/advanced',
-        element: (
-          <RequireRole role="admin">
-            <PlaceholderPage title="高级" />
-          </RequireRole>
-        ),
-      },
-      {
-        path: '/devices/:id/advanced/:panel',
-        element: (
-          <RequireRole role="admin">
-            <PlaceholderPage title="高级子页" />
-          </RequireRole>
-        ),
-      },
-      { path: '/audit', element: <PlaceholderPage title="操作记录" /> },
-      {
-        path: '/users',
-        element: (
-          <RequireRole role="admin">
-            <PlaceholderPage title="用户" />
-          </RequireRole>
-        ),
-      },
-      { path: '/settings', element: <Navigate to="/settings/account" replace /> },
-      { path: '/settings/account', element: <PlaceholderPage title="设置 · 我的账户" /> },
-      {
-        path: '/settings/security',
-        element: (
-          <RequireRole role="admin">
-            <PlaceholderPage title="设置 · 安全" />
-          </RequireRole>
-        ),
-      },
-      {
-        path: '/settings/system',
-        element: (
-          <RequireRole role="admin">
-            <PlaceholderPage title="设置 · 系统" />
-          </RequireRole>
-        ),
+        element: <AppShell />,
+        children: [
+          { path: '/devices', element: <DevicesRedirectPage /> },
+          { path: '/devices/:id', element: <DeviceIndexRedirect /> },
+          { path: '/devices/:id/overview', element: <DevicePlaceholderPage section="概览" /> },
+          {
+            path: '/devices/:id/desktop',
+            element: (
+              <RequireRole role="operator">
+                <DevicePlaceholderPage section="远程桌面" />
+              </RequireRole>
+            ),
+          },
+          {
+            path: '/devices/:id/terminal',
+            element: (
+              <RequireRole role="operator">
+                <DevicePlaceholderPage section="串口终端" />
+              </RequireRole>
+            ),
+          },
+          { path: '/devices/:id/hardware', element: <DevicePlaceholderPage section="硬件" /> },
+          { path: '/devices/:id/logs', element: <DevicePlaceholderPage section="日志" /> },
+          {
+            path: '/devices/:id/advanced',
+            element: (
+              <RequireRole role="admin">
+                <DevicePlaceholderPage section="高级" />
+              </RequireRole>
+            ),
+          },
+          {
+            path: '/devices/:id/advanced/:panel',
+            element: (
+              <RequireRole role="admin">
+                <DevicePlaceholderPage section="高级子页" />
+              </RequireRole>
+            ),
+          },
+          { path: '/audit', element: <PlaceholderPage title="操作记录" /> },
+          {
+            path: '/users',
+            element: (
+              <RequireRole role="admin">
+                <PlaceholderPage title="用户" />
+              </RequireRole>
+            ),
+          },
+          { path: '/settings', element: <Navigate to="/settings/account" replace /> },
+          { path: '/settings/account', element: <PlaceholderPage title="设置 · 我的账户" /> },
+          {
+            path: '/settings/security',
+            element: (
+              <RequireRole role="admin">
+                <PlaceholderPage title="设置 · 安全" />
+              </RequireRole>
+            ),
+          },
+          {
+            path: '/settings/system',
+            element: (
+              <RequireRole role="admin">
+                <PlaceholderPage title="设置 · 系统" />
+              </RequireRole>
+            ),
+          },
+        ],
       },
     ],
   },

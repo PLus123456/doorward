@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import type { Role, SessionInfo } from '@contract';
 import { getApi } from '../api';
 import { isApiError, setCsrfToken } from '../api/client';
+import { cancelAllPowerPolls } from './usePowerAction';
 
 export const SESSION_QUERY_KEY = ['session'] as const;
 
@@ -59,6 +60,7 @@ export function useLogout() {
       }
     },
     onSettled: () => {
+      cancelAllPowerPolls();
       setCsrfToken(null);
       queryClient.removeQueries();
       void navigate('/login', { replace: true });

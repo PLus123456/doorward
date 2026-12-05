@@ -1,0 +1,33 @@
+.warning {
+  padding: 12px 16px;
+  border-radius: var(--r-control);
+  background: var(--orange-wash);
+  color: var(--orange);
+  font-size: var(--fs-small);
+}
+
+.warningLine {
+  margin: 0;
+}
+
+.dangerText {
+  margin: 0;
+  color: var(--fg-2);
+}
+
+.ackRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--h-control);
+  cursor: pointer;
+  color: var(--fg);
+}
+
+.ackBox {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--red);
+  cursor: pointer;
+}
