@@ -1,0 +1,84 @@
+/*
+ * 设计令牌 · 方向 C「工作台」（plus 2026-12-05 选定）
+ * 深色侧栏 + 浅色工作区。前端把这个文件原样拷到 app/src/styles/tokens.css。
+ * 组件里的颜色、圆角、字号一律引用这里的变量，不许写死色值：
+ * 以后要加全黑主题，只需要再加一组变量。
+ */
+
+:root {
+  /* ── 工作区（浅色） ── */
+  --bg: #F6F7F8;          /* 工作区底色 */
+  --panel: #FFFFFF;       /* 面板、按钮、输入框、弹窗 */
+  --well: #E6E8EB;        /* 分段标签的槽 */
+  --line: #E3E5E8;        /* 面板边、分隔线 */
+  --line-2: #C5CAD1;      /* 按钮边、输入框边 */
+
+  --fg: #15181D;          /* 正文、标题 */
+  --fg-2: #454B55;        /* 次要文字 */
+  --fg-3: #5E6570;        /* 标签、说明（在 --bg 和 --panel 上对比度都够 4.5:1） */
+
+  /* 强调色：主按钮、链接、「连接进行中」 */
+  --accent: #0F766E;
+  --accent-fg: #FFFFFF;   /* 强调色底上的字 */
+  --accent-wash: #E0F2F0;
+
+  /* 状态色：只表示状态，不当装饰 */
+  --green: #116B36;       /* 已开机、正常 */
+  --green-wash: #E3F4E8;
+  --orange: #9A4D00;      /* 要留意：未加密、睡眠、待确认 */
+  --orange-wash: #FCEFDC;
+  --red: #B42318;         /* 故障、连不上、危险操作 */
+  --red-wash: #FDECEA;
+  --idle: #7B828E;        /* 已关机、没人用：只用于圆点 */
+  --idle-wash: #ECEEF0;   /* 配 --fg-2 的字 */
+
+  /* ── 侧栏和深色条（远程画面下面的工具条） ── */
+  --rail: #171A1F;
+  --rail-active: #2A3038; /* 当前项 */
+  --rail-line: #2C313A;
+  --rail-line-2: #5A616C; /* 虚线框 */
+  --rail-fg: #E8EAED;
+  --rail-fg-2: #B4B9C2;
+  --rail-accent: #2DD4BF; /* 深色底上的强调：图标、「已连接」的圆点 */
+  --rail-accent-fg: #5EEAD4;
+  --rail-accent-wash: #123B38;
+  --rail-green: #4ADE80;
+  --rail-orange: #FDBA74;
+  --rail-red: #FFB4AB;
+  --rail-red-wash: #4A1D1A;
+  --rail-idle: #7B828E;
+
+  --screen: #000000;      /* 远程画面、终端的底 */
+
+  --shadow-tab: 0 1px 2px rgba(21, 24, 29, 0.14);   /* 分段标签的当前项 */
+  --shadow-pop: 0 12px 32px rgba(21, 24, 29, 0.18); /* 菜单 */
+  --shadow-dialog: 0 24px 64px rgba(21, 24, 29, 0.24);
+  --overlay: rgba(21, 24, 29, 0.45);                /* 弹窗后面的遮罩 */
+
+  /* ── 字 ── */
+  --font-ui: -apple-system, 'SF Pro Text', 'PingFang SC', 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', monospace;
+
+  --fs-h1: 22px;      /* 页面标题、设备名，行高 1.3，700 */
+  --fs-h2: 16px;      /* 面板标题，700 */
+  --fs-big: 20px;     /* 概览里的大字状态，700 */
+  --fs-body: 14px;    /* 正文、按钮、表格，行高 1.5 */
+  --fs-small: 13px;   /* 说明、徽标、等宽的地址和版本 */
+  --fs-mono: 12px;    /* 等宽小字：时间、连接信息 */
+  --fs-label: 12px;   /* 表头、侧栏小标题 */
+
+  /* ── 圆角 ── */
+  --r-panel: 12px;    /* 面板、远程画面、菜单 */
+  --r-dialog: 14px;
+  --r-control: 10px;  /* 按钮、输入框、侧栏的行 */
+  --r-tab: 9px;       /* 分段标签的项、深色条里的按钮 */
+  --r-pill: 999px;    /* 徽标 */
+
+  /* ── 尺寸 ── */
+  --h-control: 44px;  /* 可点的东西不低于这个高度 */
+  --h-rail-item: 60px;
+  --w-rail: 272px;
+  --pad-panel: 20px;
+  --gap: 12px;        /* 工作区里块与块之间 */
+  --pad-main: 16px clamp(16px, 2vw, 28px) 20px;
+}
