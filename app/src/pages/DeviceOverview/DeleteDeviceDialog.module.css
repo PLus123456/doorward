@@ -1,0 +1,10 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.desc {
+  margin: 0;
+  color: var(--fg-2);
+}

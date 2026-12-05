@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate, useParams } from 'react-router-dom';
 import type { RouteObject } from 'react-router-dom';
+import { DeviceOverviewPage } from './pages/DeviceOverview/DeviceOverviewPage';
 import { DevicePlaceholderPage } from './pages/Devices/DevicePlaceholderPage';
 import { DevicesRedirectPage } from './pages/Devices/DevicesRedirectPage';
 import { LoginPage } from './pages/Login/LoginPage';
@@ -38,12 +39,12 @@ const routes: RouteObject[] = [
         children: [
           { path: '/devices', element: <DevicesRedirectPage /> },
           { path: '/devices/:id', element: <DeviceIndexRedirect /> },
-          { path: '/devices/:id/overview', element: <DevicePlaceholderPage section="概览" /> },
+          { path: '/devices/:id/overview', element: <DeviceOverviewPage /> },
           {
             path: '/devices/:id/desktop',
             element: (
               <RequireRole role="operator">
-                <DevicePlaceholderPage section="远程桌面" />
+                <DevicePlaceholderPage tab="desktop" section="远程桌面" />
               </RequireRole>
             ),
           },
@@ -51,17 +52,23 @@ const routes: RouteObject[] = [
             path: '/devices/:id/terminal',
             element: (
               <RequireRole role="operator">
-                <DevicePlaceholderPage section="串口终端" />
+                <DevicePlaceholderPage tab="terminal" section="串口终端" />
               </RequireRole>
             ),
           },
-          { path: '/devices/:id/hardware', element: <DevicePlaceholderPage section="硬件" /> },
-          { path: '/devices/:id/logs', element: <DevicePlaceholderPage section="日志" /> },
+          {
+            path: '/devices/:id/hardware',
+            element: <DevicePlaceholderPage tab="hardware" section="硬件" />,
+          },
+          {
+            path: '/devices/:id/logs',
+            element: <DevicePlaceholderPage tab="logs" section="日志" />,
+          },
           {
             path: '/devices/:id/advanced',
             element: (
               <RequireRole role="admin">
-                <DevicePlaceholderPage section="高级" />
+                <DevicePlaceholderPage tab="advanced" section="高级" />
               </RequireRole>
             ),
           },
@@ -69,7 +76,7 @@ const routes: RouteObject[] = [
             path: '/devices/:id/advanced/:panel',
             element: (
               <RequireRole role="admin">
-                <DevicePlaceholderPage section="高级子页" />
+                <DevicePlaceholderPage tab="advanced" section="高级子页" />
               </RequireRole>
             ),
           },
