@@ -1,0 +1,59 @@
+.section {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  overflow-x: auto;
+}
+
+.inner {
+  width: 100%;
+}
+
+.header {
+  display: grid;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--fg-3);
+}
+
+.headerEmpty {
+  border-bottom: 0;
+}
+
+.row {
+  display: grid;
+  align-items: center;
+  gap: 16px;
+  min-height: var(--h-control);
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.rowClickable {
+  cursor: pointer;
+}
+
+.rowClickable:hover,
+.rowClickable:focus-visible {
+  background: var(--bg);
+}
+
+.cell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cellRight {
+  min-width: 0;
+  text-align: right;
+  justify-self: end;
+  overflow-wrap: anywhere;
+}

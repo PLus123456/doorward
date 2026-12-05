@@ -1,0 +1,83 @@
+.stack {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 360px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--h-control);
+  padding: 4px 6px 4px 14px;
+  background: var(--panel);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-pop);
+}
+
+.toastError {
+  background: var(--red-wash);
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dotInfo {
+  background: var(--accent);
+}
+
+.dotSuccess {
+  background: var(--green);
+}
+
+.message {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--fs-body);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--h-control);
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-3);
+  font-size: var(--fs-small);
+  font-weight: 500;
+}
+
+.close:hover {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.toastError .close {
+  color: var(--red);
+}
+
+.toastError .close:hover {
+  background: var(--panel);
+}

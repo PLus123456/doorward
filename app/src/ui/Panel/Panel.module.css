@@ -1,0 +1,34 @@
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  padding: var(--pad-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.noPadding {
+  padding: 0;
+  gap: 0;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.noPadding .header {
+  padding: var(--pad-panel) var(--pad-panel) 14px;
+}
+
+.title {
+  margin: 0;
+  font-size: var(--fs-h2);
+  line-height: 1.4;
+  font-weight: 700;
+  color: var(--fg);
+}

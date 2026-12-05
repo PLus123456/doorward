@@ -1,0 +1,26 @@
+.root {
+  padding: 32px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.message {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 500;
+  color: var(--fg-2);
+}
+
+.detail {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+}
+
+.action {
+  margin-top: 8px;
+}

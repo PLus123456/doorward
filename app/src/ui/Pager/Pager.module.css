@@ -1,0 +1,12 @@
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.info {
+  font-size: var(--fs-small);
+  color: var(--fg-3);
+}

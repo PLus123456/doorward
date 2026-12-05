@@ -1,0 +1,120 @@
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+/* 浅色工作区样式 */
+.light {
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-small);
+}
+
+.light.green {
+  background: var(--green-wash);
+  color: var(--green);
+}
+
+.light.green .dot {
+  background: var(--green);
+}
+
+.light.accent {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.light.accent .dot {
+  background: var(--accent);
+}
+
+.light.orange {
+  background: var(--orange-wash);
+  color: var(--orange);
+}
+
+.light.orange .dot {
+  background: var(--orange);
+}
+
+.light.red {
+  background: var(--red-wash);
+  color: var(--red);
+}
+
+.light.red .dot {
+  background: var(--red);
+}
+
+.light.idle {
+  background: var(--idle-wash);
+  color: var(--fg-2);
+}
+
+.light.idle .dot {
+  background: var(--idle);
+}
+
+/* 深色工具条样式 */
+.onDark {
+  min-height: var(--h-control);
+  padding: 0 12px;
+  border-radius: var(--r-tab);
+  font-size: var(--fs-body);
+}
+
+.onDark.accent {
+  background: var(--rail-accent-wash);
+  color: var(--rail-accent-fg);
+}
+
+.onDark.accent .dot {
+  background: var(--rail-accent);
+}
+
+.onDark.idle {
+  background: transparent;
+  color: var(--rail-fg-2);
+}
+
+.onDark.idle .dot {
+  background: var(--rail-idle);
+}
+
+.onDark.orange {
+  background: transparent;
+  color: var(--rail-orange);
+}
+
+.onDark.orange .dot {
+  background: var(--rail-orange);
+}
+
+.onDark.red {
+  background: var(--rail-red-wash);
+  color: var(--rail-red);
+}
+
+.onDark.red .dot {
+  background: var(--rail-red);
+}
+
+.onDark.green {
+  background: transparent;
+  color: var(--rail-green);
+}
+
+.onDark.green .dot {
+  background: var(--rail-green);
+}

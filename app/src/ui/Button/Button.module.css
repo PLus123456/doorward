@@ -1,0 +1,172 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--h-control);
+  border: 0;
+  border-radius: var(--r-control);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fullWidth {
+  display: flex;
+  width: 100%;
+}
+
+/* 浅色工作区变体 */
+.light.primary {
+  padding: 0 16px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.light.secondary {
+  padding: 0 14px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.light.danger {
+  padding: 0 16px;
+  background: var(--red);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.light.dangerQuiet {
+  padding: 0 14px;
+  background: var(--red-wash);
+  color: var(--red);
+  font-weight: 600;
+}
+
+.light.ghost {
+  padding: 0 12px;
+  background: transparent;
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.light.active {
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.light.secondary:hover:not(:disabled):not(.disabled),
+.light.ghost:hover:not(:disabled):not(.disabled) {
+  background: var(--bg);
+}
+
+/* 深色条 / 画面区变体 */
+.onDark {
+  border-radius: var(--r-tab);
+}
+
+.onDark.primary {
+  padding: 0 16px;
+  background: var(--rail-fg);
+  color: var(--rail);
+  font-weight: 600;
+}
+
+.onDark.secondary {
+  padding: 0 14px;
+  background: transparent;
+  border: 1px solid var(--rail-line-2);
+  color: var(--rail-fg);
+  font-weight: 500;
+}
+
+.onDark.danger {
+  padding: 0 16px;
+  background: var(--red);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+
+.onDark.dangerQuiet {
+  padding: 0 14px;
+  background: var(--rail-red-wash);
+  color: var(--rail-red);
+  font-weight: 600;
+}
+
+.onDark.ghost {
+  padding: 0 12px;
+  background: transparent;
+  color: var(--rail-fg);
+  font-weight: 500;
+}
+
+.onDark.active {
+  background: var(--rail-accent-wash);
+  color: var(--rail-accent-fg);
+  font-weight: 600;
+}
+
+.onDark.secondary:hover:not(:disabled):not(.disabled),
+.onDark.ghost:hover:not(:disabled):not(.disabled) {
+  background: var(--rail-active);
+}
+
+/* 仅图标按钮：44×44 正方形 */
+.iconOnly {
+  width: var(--h-control);
+  height: var(--h-control);
+  min-width: var(--h-control);
+  padding: 0;
+}
+
+/* 禁用态 */
+.light:disabled,
+.light.disabled {
+  color: var(--idle);
+  cursor: not-allowed;
+}
+
+.light.primary:disabled,
+.light.primary.disabled,
+.light.danger:disabled,
+.light.danger.disabled,
+.light.dangerQuiet:disabled,
+.light.dangerQuiet.disabled {
+  background: var(--idle-wash);
+}
+
+.onDark:disabled,
+.onDark.disabled {
+  background: transparent;
+  color: var(--rail-idle);
+  cursor: not-allowed;
+}
+
+.onDark.secondary:disabled,
+.onDark.secondary.disabled {
+  border-color: var(--rail-line);
+}
+
+/* 纯 CSS 加载转圈，不写死色值 */
+.spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

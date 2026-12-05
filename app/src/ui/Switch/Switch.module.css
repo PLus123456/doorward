@@ -1,0 +1,71 @@
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: var(--h-control);
+}
+
+.label {
+  font-weight: 500;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.labelDisabled {
+  color: var(--fg-3);
+  cursor: not-allowed;
+}
+
+.hitArea {
+  min-height: var(--h-control);
+  display: inline-flex;
+  align-items: center;
+}
+
+.track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 44px;
+  height: 26px;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--line-2);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+/* 扩大纵向可点击热区到 44px */
+.track::after {
+  content: '';
+  position: absolute;
+  inset: -9px 0;
+}
+
+.trackChecked {
+  background: var(--accent);
+}
+
+.track:disabled {
+  background: var(--idle-wash);
+  cursor: not-allowed;
+}
+
+.trackChecked:disabled {
+  background: var(--line-2);
+}
+
+.thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: var(--shadow-tab);
+  transition: transform 0.15s ease;
+}
+
+.trackChecked .thumb {
+  transform: translateX(18px);
+}

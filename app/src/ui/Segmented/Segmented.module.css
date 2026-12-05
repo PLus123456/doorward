@@ -1,0 +1,40 @@
+.group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-panel);
+  background: var(--well);
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  min-height: var(--h-control);
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--r-tab);
+  background: transparent;
+  color: var(--fg-2);
+  font-size: var(--fs-body);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.option:hover:not(.active):not(:disabled) {
+  color: var(--fg);
+}
+
+.option:disabled {
+  color: var(--idle);
+  cursor: not-allowed;
+}
+
+.active {
+  background: var(--panel);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: var(--shadow-tab);
+}
