@@ -1,0 +1,94 @@
+.stageWrap {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-panel);
+  background: var(--rail);
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  min-height: 480px;
+  background: var(--screen);
+  border-radius: var(--r-panel) var(--r-panel) 0 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.terminalContainer {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 480px;
+  padding: 16px;
+  background: var(--screen);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  line-height: 1.6;
+  color: var(--rail-fg);
+}
+
+.terminalHidden {
+  display: none;
+}
+
+.stateOverlay {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 480px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+}
+
+.stateText {
+  margin: 0;
+  font-size: var(--fs-h2);
+  font-weight: 500;
+  color: var(--rail-fg);
+  text-align: center;
+}
+
+.stateActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.spinner {
+  width: 28px;
+  height: 28px;
+  border: 2.5px solid var(--rail-line-2);
+  border-top-color: var(--rail-accent);
+  border-radius: 50%;
+  animation: terminalSpin 0.8s linear infinite;
+}
+
+@keyframes terminalSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.toolbar {
+  padding: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--rail-fg);
+  background: var(--rail);
+  border-radius: 0 0 var(--r-panel) var(--r-panel);
+}
+
+.statusBadge {
+  margin-right: 6px;
+}
+
+.disconnectBtn {
+  margin-left: auto;
+}

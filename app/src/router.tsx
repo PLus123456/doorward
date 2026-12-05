@@ -2,7 +2,10 @@ import { lazy, Suspense } from 'react';
 import { createBrowserRouter, Navigate, useParams } from 'react-router-dom';
 import type { RouteObject } from 'react-router-dom';
 import { DeviceDesktopPage } from './pages/DeviceDesktop/DeviceDesktopPage';
+import { DeviceHardwarePage } from './pages/DeviceHardware/DeviceHardwarePage';
+import { DeviceLogsPage } from './pages/DeviceLogs/DeviceLogsPage';
 import { DeviceOverviewPage } from './pages/DeviceOverview/DeviceOverviewPage';
+import { DeviceTerminalPage } from './pages/DeviceTerminal/DeviceTerminalPage';
 import { DevicePlaceholderPage } from './pages/Devices/DevicePlaceholderPage';
 import { DevicesRedirectPage } from './pages/Devices/DevicesRedirectPage';
 import { LoginPage } from './pages/Login/LoginPage';
@@ -53,17 +56,17 @@ const routes: RouteObject[] = [
             path: '/devices/:id/terminal',
             element: (
               <RequireRole role="operator">
-                <DevicePlaceholderPage tab="terminal" section="串口终端" />
+                <DeviceTerminalPage />
               </RequireRole>
             ),
           },
           {
             path: '/devices/:id/hardware',
-            element: <DevicePlaceholderPage tab="hardware" section="硬件" />,
+            element: <DeviceHardwarePage />,
           },
           {
             path: '/devices/:id/logs',
-            element: <DevicePlaceholderPage tab="logs" section="日志" />,
+            element: <DeviceLogsPage />,
           },
           {
             path: '/devices/:id/advanced',
