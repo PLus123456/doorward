@@ -31,20 +31,28 @@ export function expiresAt(session, settings) {
   return session.createdAt + settings.maxSessionHours * 60 * minute;
 }
 
+export function bindLegacyWebhookSettings(settings, destinationId) {
+  if (!Object.hasOwn(settings, 'notifyWebhookUrl')) return settings;
+  const { notifyWebhookUrl, ...bound } = settings;
+  if (bound.notifyWebhookId === undefined) {
+    const target = normalizeWebhookUrl(notifyWebhookUrl);
+    if (target) bound.notifyWebhookId = destinationId(target);
+  }
+  return bound;
+}
+
 export function migrateWebhookSettings(store, config) {
   const { settings } = store.state;
-  const legacy = Object.hasOwn(settings, 'notifyWebhookUrl');
-  const savedId = settings.notifyWebhookId;
-  if (!legacy && (savedId === undefined || savedId === '')) return;
-
+  const bound = bindLegacyWebhookSettings(settings, target => store.webhookDestinationId(target));
+  const savedId = bound.notifyWebhookId;
+  if (bound === settings && (savedId === undefined || savedId === '')) return;
   const target = config.webhookUrl;
   const id = target ? store.webhookDestinationId(target) : '';
-  if (!legacy && savedId === id) return;
+  if (bound === settings && savedId === id) return;
 
-  const legacyEnabled = legacy && savedId === undefined && normalizeWebhookUrl(settings.notifyWebhookUrl) === target;
   store.update(state => {
     delete state.settings.notifyWebhookUrl;
-    if (id && (savedId === id || legacyEnabled)) state.settings.notifyWebhookId = id;
+    if (id && savedId === id) state.settings.notifyWebhookId = id;
     else delete state.settings.notifyWebhookId;
   });
 }

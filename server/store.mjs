@@ -367,12 +367,19 @@ function stateKeyId(key) {
   return createHash('sha256').update('amt-console/state/v1\0').update(key).digest('hex');
 }
 
-export function readStateSnapshot(dataDir, key) {
-  const bytes = readPrivateFile(join(dataDir, 'state.json'), { optional: true });
-  if (!bytes) return null;
+export function parseStateSnapshot(bytes, key) {
   const { keyId, ...state } = parseState(bytes);
   if (keyId !== undefined && keyId !== stateKeyId(key)) throw new StartupError('key_mismatch');
   return { state, keyId };
+}
+
+export function readStateSnapshot(dataDir, key) {
+  const bytes = readPrivateFile(join(dataDir, 'state.json'), { optional: true });
+  return bytes ? parseStateSnapshot(bytes, key) : null;
+}
+
+export function webhookDestinationId(key, target) {
+  return createHmac('sha256', key).update('amt-console/webhook-destination/v1\0').update(target).digest('base64url');
 }
 
 function associatedData(value) {
@@ -465,7 +472,7 @@ export function openStore(config) {
       },
       webhookDestinationId(target) {
         assertOpen();
-        return createHmac('sha256', masterKey).update('amt-console/webhook-destination/v1\0').update(target).digest('base64url');
+        return webhookDestinationId(masterKey, target);
       },
       seal(plaintext, aad) {
         assertOpen();

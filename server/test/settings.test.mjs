@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { backupData, restoreData } from '../../tools/ops/archive.mjs';
 import { openAudit } from '../audit.mjs';
 import { parseConfig, webhookMarkerUrl } from '../config.mjs';
@@ -174,14 +175,16 @@ test('通知只发送到配置批准的完整地址，旧配置只批准根地�
   assert.equal(JSON.stringify(ctx.result.data).includes(token), false);
 });
 
-test('正式启动迁移旧通知值及恢复数据，更换或删除地址后保持关闭', async t => {
+test('旧版归档在发布前迁移通知地址，换配置后保持关闭', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'amt-webhook-migration-'));
   const token = randomBytes(16).toString('hex');
   const legacyUrl = `https://notification.invalid/${token}`;
   const dataDir = join(dir, 'original');
-  const backup = join(dir, 'legacy.amtbak');
+  const legacyBackup = join(dir, 'legacy.amtbak');
+  const currentBackup = join(dir, 'current.amtbak');
   const restored = join(dir, 'restored');
   const mismatched = join(dir, 'restored-with-new-url');
+  const currentRestored = join(dir, 'restored-current');
   const keyFile = join(dir, 'key');
   const configFor = (dataDir, webhookUrl) => parseConfig({
     dataDir, keyFile, webhookUrl, allowHttp: true, host: '127.0.0.1', port: 0,
@@ -193,21 +196,58 @@ test('正式启动迁移旧通知值及恢复数据，更换或删除地址后�
   const original = configFor(dataDir, legacyUrl);
   initKey(original);
   const store = openStore(original);
+  const expectedBinding = store.webhookDestinationId(legacyUrl);
   try {
     const audit = openAudit(original, store);
-    try { store.update(state => { state.settings.notifyWebhookUrl = legacyUrl; }); }
+    try { store.update(state => { state.settings.notifyWebhookUrl = `https://NOTIFICATION.invalid:443/${token}`; }); }
     finally { audit.close(); }
   } finally {
     store.close();
   }
   const legacyStatePath = join(dataDir, 'state.json');
   const legacyState = readFileSync(legacyStatePath);
-  await backupData(dataDir, backup, keyFile);
+  // 生成旧版 v1 归档，绕开本次新版备份的内存迁移。
+  const magic = Buffer.from('amt-console backup v1\n');
+  const master = readFileSync(keyFile);
+  const archiveKey = hkdfSync('sha256', master, Buffer.alloc(0), 'amt-console/backup/v1', 32);
+  master.fill(0);
+  const nonce = randomBytes(12);
+  const archivedFiles = [
+    ['audit-checkpoint.json', readFileSync(join(dataDir, 'audit-checkpoint.json'))],
+    ['state.json', legacyState],
+  ];
+  const manifest = archivedFiles.map(([name, bytes]) => ({ name, size: bytes.length }));
+  const payload = gzipSync(Buffer.concat([Buffer.from(`${JSON.stringify(manifest)}\n`), ...archivedFiles.map(([, bytes]) => bytes)]));
+  const cipher = createCipheriv('aes-256-gcm', archiveKey, nonce);
+  cipher.setAAD(magic);
+  const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
+  const originalArchive = Buffer.concat([magic, nonce, ciphertext, cipher.getAuthTag()]);
+  writeFileSync(legacyBackup, originalArchive, { mode: 0o600 });
+
+  await backupData(dataDir, currentBackup, keyFile);
+  const currentArchive = readFileSync(currentBackup);
+  const decipher = createDecipheriv('aes-256-gcm', archiveKey, currentArchive.subarray(magic.length, magic.length + 12));
+  new Uint8Array(archiveKey).fill(0);
+  decipher.setAAD(magic);
+  decipher.setAuthTag(currentArchive.subarray(-16));
+  const currentPayload = gunzipSync(Buffer.concat([
+    decipher.update(currentArchive.subarray(magic.length + 12, -16)), decipher.final(),
+  ]));
+  assert.equal(currentPayload.includes(token), false);
+  assert.equal(currentPayload.includes(expectedBinding), true);
   assert.equal(readFileSync(legacyStatePath).equals(legacyState), true);
-  await restoreData(backup, restored, keyFile);
-  await restoreData(backup, mismatched, keyFile);
-  const restoredState = JSON.parse(readFileSync(join(restored, 'state.json'), 'utf8'));
-  assert.equal(restoredState.settings.notifyWebhookUrl === legacyUrl, true);
+
+  await restoreData(legacyBackup, restored, keyFile);
+  await restoreData(legacyBackup, mismatched, keyFile);
+  await restoreData(currentBackup, currentRestored, keyFile);
+  assert.equal(readFileSync(legacyBackup).equals(originalArchive), true);
+  for (const directory of [restored, mismatched, currentRestored]) {
+    const disk = readFileSync(join(directory, 'state.json'), 'utf8');
+    assert.equal(disk.includes(token), false);
+    const { settings } = JSON.parse(disk);
+    assert.equal(Object.hasOwn(settings, 'notifyWebhookUrl'), false);
+    assert.equal(settings.notifyWebhookId, expectedBinding);
+  }
 
   async function boot(directory, url) {
     await app?.close();
@@ -220,7 +260,7 @@ test('正式启动迁移旧通知值及恢复数据，更换或删除地址后�
   }
 
   const binding = await boot(dataDir, legacyUrl);
-  assert.match(binding, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(binding, expectedBinding);
   assert.equal(await boot(dataDir, legacyUrl), binding);
   assert.equal(await boot(dataDir, 'https://notification.invalid/replacement'), undefined);
   assert.equal(await boot(dataDir, legacyUrl), undefined);
@@ -228,4 +268,5 @@ test('正式启动迁移旧通知值及恢复数据，更换或删除地址后�
   assert.equal(await boot(restored, ''), undefined);
   assert.equal(await boot(restored, legacyUrl), undefined);
   assert.equal(await boot(mismatched, 'https://notification.invalid/replacement'), undefined);
+  assert.equal(await boot(currentRestored, legacyUrl), binding);
 });

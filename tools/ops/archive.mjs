@@ -7,14 +7,19 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createGzip } from 'node:zlib';
-import { readMasterKey, readStateSnapshot, syncDirectory, withStoreLock } from '../../server/store.mjs';
+import {
+  parseStateSnapshot, readMasterKey, readStateSnapshot, syncDirectory, webhookDestinationId, withStoreLock,
+} from '../../server/store.mjs';
 import { verifyAudit } from '../../server/audit.mjs';
+import { bindLegacyWebhookSettings } from '../../server/identity-settings.mjs';
 
 const MAGIC = Buffer.from('amt-console backup v1\n');
 const NONCE_SIZE = 12;
 const TAG_SIZE = 16;
 const HEADER_SIZE = MAGIC.length + NONCE_SIZE;
 const MAX_MANIFEST = 16 * 1024 * 1024;
+// 与 Node 一次性读取状态文件的上限相同，分段审计文件仍按流处理。
+const MAX_STATE_BYTES = 2 ** 31 - 1;
 const INPUT_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const BACKUP_INFO = Buffer.from('amt-console/backup/v1');
 
@@ -41,6 +46,21 @@ function backupKey(master) {
   return hkdfSync('sha256', master, Buffer.alloc(0), BACKUP_INFO, 32);
 }
 
+function restoreDecipher(key, nonce, tag) {
+  const decipher = createDecipheriv('aes-256-gcm', key, nonce);
+  decipher.setAAD(MAGIC);
+  decipher.setAuthTag(tag);
+  return decipher;
+}
+
+async function* verifyCiphertext(source, decipher) {
+  for await (const chunk of source) {
+    decipher.update(chunk).fill(0);
+    yield chunk;
+  }
+  decipher.final().fill(0);
+}
+
 function getMasterKey(dataDir, keyFile) {
   try {
     return readMasterKey({ dataDir, keyFile });
@@ -57,11 +77,15 @@ function validateAudit(dataDir, keyFile) {
   }
 }
 
+function archiveState({ state, keyId }, master) {
+  const settings = bindLegacyWebhookSettings(state.settings, target => webhookDestinationId(master, target));
+  // 恢复后的登录需要重新验证，旧会话和两步验证挑战不得重新生效。
+  return Buffer.from(JSON.stringify({ ...state, keyId, settings, sessions: [], challenges: [] }));
+}
+
 function readState(dataDir, master) {
   try {
-    const { state, keyId } = readStateSnapshot(dataDir, master);
-    // 恢复后的登录需要重新验证，旧会话和两步验证挑战不得重新生效。
-    return Buffer.from(JSON.stringify({ ...state, keyId, sessions: [], challenges: [] }));
+    return archiveState(readStateSnapshot(dataDir, master), master);
   } catch {
     throw new ArchiveError('无法读取状态文件，请检查数据目录与原主密钥。');
   }
@@ -157,7 +181,22 @@ function parseManifest(line) {
   return list;
 }
 
-async function importFiles(source, folder) {
+async function migrateStateEntry(contents, size, master) {
+  if (size > MAX_STATE_BYTES) throw new ArchiveError('备份中的状态文件超出大小上限。');
+  const chunks = [];
+  for await (const part of contents) chunks.push(part);
+  const bytes = Buffer.concat(chunks, size);
+  try {
+    return archiveState(parseStateSnapshot(bytes, master), master);
+  } catch {
+    throw new ArchiveError('备份中的状态文件无效。');
+  } finally {
+    bytes.fill(0);
+    for (const part of chunks) part.fill(0);
+  }
+}
+
+async function importFiles(source, folder, master) {
   const reader = source[Symbol.asyncIterator]();
   const header = [];
   let headerSize = 0;
@@ -176,21 +215,28 @@ async function importFiles(source, folder) {
     }
   }
 
+  async function* contents(size) {
+    let remaining = size;
+    while (remaining > 0) {
+      if (!chunk.length) {
+        const part = await reader.next();
+        if (part.done) throw new ArchiveError('备份提前结束。');
+        chunk = part.value;
+      }
+      const length = Math.min(remaining, chunk.length);
+      const part = chunk.subarray(0, length);
+      chunk = chunk.subarray(length);
+      remaining -= length;
+      yield part;
+    }
+  }
+
   for (const { name, size } of parseManifest(Buffer.concat(header, headerSize).toString('utf8'))) {
+    const raw = contents(size);
+    const output = name === 'state.json' ? [await migrateStateEntry(raw, size, master)] : raw;
     const file = await open(join(folder, name), 'wx', 0o600);
     try {
-      let remaining = size;
-      while (remaining > 0) {
-        if (!chunk.length) {
-          const part = await reader.next();
-          if (part.done) throw new ArchiveError('备份提前结束。');
-          chunk = part.value;
-        }
-        const length = Math.min(remaining, chunk.length);
-        await file.writeFile(chunk.subarray(0, length));
-        chunk = chunk.subarray(length);
-        remaining -= length;
-      }
+      for await (const part of output) await file.writeFile(part);
       await file.sync();
     } finally {
       await file.close();
@@ -209,6 +255,7 @@ export async function restoreData(inputPath, dataDir, keyFile) {
   assertNewDirectory(dataDir);
   const { file, info } = await inputFile(inputPath);
   let folder;
+  let master;
   try {
     const header = Buffer.alloc(HEADER_SIZE);
     const tag = Buffer.alloc(TAG_SIZE);
@@ -218,24 +265,28 @@ export async function restoreData(inputPath, dataDir, keyFile) {
         (await file.read(tag, 0, tag.length, info.size - tag.length)).bytesRead !== tag.length) {
       throw new ArchiveError('备份文件格式无效。');
     }
-    const master = getMasterKey(dataDir, keyFile);
+    master = getMasterKey(dataDir, keyFile);
     const key = backupKey(master);
-    master.fill(0);
-    const decipher = createDecipheriv('aes-256-gcm', key, header.subarray(MAGIC.length));
-    new Uint8Array(key).fill(0);
-    decipher.setAAD(MAGIC);
-    decipher.setAuthTag(tag);
+    let verifier, decipher;
+    try {
+      const nonce = header.subarray(MAGIC.length);
+      verifier = restoreDecipher(key, nonce, tag);
+      decipher = restoreDecipher(key, nonce, tag);
+    } finally {
+      new Uint8Array(key).fill(0);
+    }
     folder = await mkdtemp(join(dirname(dataDir), `.${basename(dataDir)}.restore-`));
-    const payload = join(folder, '.payload.gz');
+    const payload = join(folder, '.payload.enc');
     try {
       const input = createReadStream(inputPath, {
         fd: file.fd, autoClose: false, start: header.length, end: info.size - tag.length - 1
       });
-      await pipeline(input, decipher, createWriteStream(payload, { flags: 'wx', mode: 0o600 }));
+      // 先验证整个密文再解析。暂存认证过的原始密文，旧状态不会写入磁盘。
+      await pipeline(input, source => verifyCiphertext(source, verifier), createWriteStream(payload, { flags: 'wx', mode: 0o600 }));
     } catch {
       throw new ArchiveError('无法验证或解密备份，请检查文件与原主密钥。');
     }
-    await pipeline(createReadStream(payload), createGunzip(), source => importFiles(source, folder));
+    await pipeline(createReadStream(payload), decipher, createGunzip(), source => importFiles(source, folder, master));
     await rm(payload);
     validateAudit(folder, keyFile);
     syncDirectory(folder);
@@ -244,6 +295,7 @@ export async function restoreData(inputPath, dataDir, keyFile) {
     folder = undefined;
     syncDirectory(dirname(dataDir));
   } finally {
+    master?.fill(0);
     await file.close();
     if (folder) await rm(folder, { force: true, recursive: true });
   }
