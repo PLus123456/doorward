@@ -1188,7 +1188,7 @@
                             <input type="button" value="View Editor" title="Switch to script line editor view" id="viewEditorButton" onclick="scriptViewButton(0)" />
                             <input type="button" value="View Builder" title="Switch to block editor view" id="viewBuilderButton" onclick="scriptViewButton(1)" />
                             <input type="button" value="New..." title="Clear the script editor" onclick="script_newScriptDlg()" />
-                            <input type="button" value="Load..." title="Load a script from file" onclick="script_runScriptDlg()" />
+                            <input type="button" value="Load..." title="Load a script from file" onclick="script_runScriptDlg('edit')" />
                             <!-- ###BEGIN###{FileSaver} -->
                             <input type="button" value="Save..." title="Save a script to file" onclick="script_saveScript(event)" />
                             <!-- ###END###{FileSaver} -->
@@ -2296,7 +2296,13 @@
             if (currentView == 102 && filename.endsWith('.bin')) { f = usb_onSetupBinRead; }
             // ###END###{USBSetup}
             // ###BEGIN###{Scripting}
-            if (wsstack != null && (filename.endsWith('.mescript') || filename.endsWith('.meblocks'))) { script_readFile(e.dataTransfer.files[0]); return; }
+            if (f == null && wsstack != null && (filename.endsWith('.mescript') || filename.endsWith('.meblocks'))) {
+                // ###BEGIN###{Scripting-Editor}
+                if (currentView == 20) { script_readFile(e.dataTransfer.files[0], 'edit'); return; }
+                // ###END###{Scripting-Editor}
+                messagebox("Load Script", "Open the Script Editor to load this file.");
+                return;
+            }
             // ###END###{Scripting}
             // ###BEGIN###{SessionRecording}
             if (currentView == 104 && filename.endsWith('.mcrec')) { srec_ondrop(e); return; }
@@ -2499,7 +2505,7 @@
                 if (scriptstate) {
                     scriptmenusub.append(new gui.MenuItem({ label: "Stop Script", click: script_Stop }));
                 } else {
-                    scriptmenusub.append(new gui.MenuItem({ label: "Start Script...", click: script_runScriptDlg }));
+                    scriptmenusub.append(new gui.MenuItem({ label: "Start Script...", click: function () { script_runScriptDlg('run'); } }));
                 }
                 scriptmenu.submenu  = scriptmenusub;
             }
@@ -5119,7 +5125,7 @@
                 if (urlvars['host'] && urlvars['script']) {
                     try {
                         var data = require('fs').readFileSync(urlvars['script'], 'utf8');
-                        if (data) { script_onScriptRead( { target: { result: data }} ); }
+                        if (data) { script_onScriptRead({ target: { result: data } }, 'run'); }
                     } catch (e) { messagebox("Run Script", "Invalid script file.") }
                 }
                 // ###END###{!ComputerSelector-Local-ScriptOnly}
@@ -5679,7 +5685,7 @@
             // ###END###{FileSaver}
             // ###END###{WsmanBrowser}
             // ###BEGIN###{Scripting}
-            buttons += AddButton("Run Script...", 'script_runScriptDlg()') + ' ';
+            buttons += AddButton("Run Script...", 'script_runScriptDlg("run")') + ' ';
             // ###END###{Scripting}
             x += TableEnd(buttons);
 
@@ -11918,29 +11924,35 @@
         // Scripting
         //
 
-        // Called by the "Run Script..." button. Display a dialog box to ask for the script file.
-        function script_runScriptDlg() {
-            if (xxdialogMode || scriptstate) return;
-            setDialogMode(11, "Run Script", 3, script_runScriptDlgOk, '<br><input id=scriptopen type=file style=width:100% accept=.mescript>');
+        // 打开对话框时绑定导入或执行意图，切换面板不改变用途。
+        function script_runScriptDlg(intent) {
+            if (xxdialogMode || scriptstate || (intent !== 'edit' && intent !== 'run')) return;
+            setDialogMode(11, intent === 'edit' ? 'Load Script' : 'Run Script', 3, script_runScriptDlgOk,
+                '<br><input id=scriptopen type=file style=width:100% accept=.mescript>', intent);
         }
 
         // Once the script file is selected, decode the script here.
-        function script_runScriptDlgOk(r) {
-            if (r != 1) return;
+        function script_runScriptDlgOk(r, intent) {
+            if (r != 1 || (intent === 'edit' && currentView != 20)) return;
             var x = Q('scriptopen');
             if (x.files.length != 1) return;
-            script_readFile(x.files[0]);
+            script_readFile(x.files[0], intent);
         }
 
-        function script_readFile(file) {
+        function script_readFile(file, intent) {
             var reader = new FileReader();
-            reader.onload = script_onScriptRead;
-            reader.onerror = function () { messagebox("Run Script", "Unable to read the script file."); };
+            reader.onload = function (result) { script_onScriptRead(result, intent); };
+            reader.onerror = function () {
+                if (intent === 'edit' && currentView == 20) messagebox("Load Script", "Unable to read the script file.");
+                if (intent === 'run') messagebox("Run Script", "Unable to read the script file.");
+            };
             reader.readAsText(file);
         }
 
         // Called once the script is decoded, get the script setup and start running it.
-        function script_onScriptRead(file) {
+        function script_onScriptRead(file, intent) {
+            if (intent !== 'run' && (intent !== 'edit' || currentView != 20)) return;
+            var title = intent === 'edit' ? 'Load Script' : 'Run Script';
             var x, compiled;
             try {
                 x = JSON.parse(file.target.result);
@@ -11950,16 +11962,16 @@
                     compiled = atob(x['mescript']);
                 }
             } catch (e) {
-                messagebox("Run Script", "Invalid script file.");
+                messagebox(title, "Invalid script file.");
                 return;
             }
             // ###BEGIN###{Scripting-Editor}
-            if (currentView == 20) {
+            if (intent === 'edit') {
                 // Load script into editor
                 if (!['scriptText', 'mescript', 'blocks', 'scriptBlocks'].some(function (key) { return Object.hasOwn(x, key); }) ||
                     (x['blocks'] != null && !script_record(x['blocks'])) ||
                     (x['scriptBlocks'] != null && !Array.isArray(x['scriptBlocks']))) {
-                    messagebox("Run Script", "Invalid script file.");
+                    messagebox(title, "Invalid script file.");
                     return;
                 }
                 script_setBuildBlocks(x['blocks']);
@@ -11991,6 +12003,7 @@
                 return;
             }
             // ###END###{Scripting-Editor}
+            if (intent !== 'run') return;
             var startvars = { '_interactive':1 };
             // ###BEGIN###{Certificates}
             startvars['_certificates'] = 1;

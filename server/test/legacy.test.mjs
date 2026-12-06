@@ -166,8 +166,9 @@ async function legacyRenderingFixture() {
     document: { currentScript: { src: '/legacy/assets/fixture/legacy-console.js' }, getElementById: element },
     legacyPage: { eventPrefix: 'fixture:' },
   };
-  runInNewContext(common + '\n' + compileLegacy(page).script, context);
-  return { context, element };
+  const { html, script } = compileLegacy(page);
+  runInNewContext(common + '\n' + script, context);
+  return { context, element, html };
 }
 
 test('高级脚本编辑器通过 Load 保留块键和参数原值，页面使用转义文本及数字编号', async () => {
@@ -206,7 +207,7 @@ test('高级脚本编辑器通过 Load 保留块键和参数原值，页面使�
     scriptBlocks: [{ id: 1, xname: key, vars: { [paramKey]: { value: 'Saved & "note"' } } }],
   };
   element('scriptopen').files = [{ text: JSON.stringify(data) }];
-  context.script_runScriptDlg();
+  context.script_runScriptDlg('edit');
   context.dialogclose(1);
   const palette = element('blocks').innerHTML;
   assert.ok(palette.includes(`title="${shown}">${shown}</div>`));
@@ -258,8 +259,70 @@ test('高级脚本编辑器通过 Load 保留块键和参数原值，页面使�
   assert.equal(element('id_dialogtitle').innerHTML, `Edit ${shown}`);
   context.dialogclose(1);
   assert.ok(element('scriptarea').value.includes(`#id=${key}`));
-  context.script_onScriptRead({ target: { result: JSON.stringify({ scriptText: '"Check&Status"' }) } });
+  context.script_onScriptRead({ target: { result: JSON.stringify({ scriptText: '"Check&Status"' }) } }, 'edit');
   assert.ok(element('id_dialogMessage').innerHTML.includes('&quot;Check&amp;Status&quot;'));
+});
+
+test('高级脚本 Load 与普通拖入固定为导入，切换面板不能改为执行', async () => {
+  const { context, element, html } = await legacyRenderingFixture();
+  const loadButton = /value="Load\.\.\."[^>]+data-legacy-static-click="(\d+)"/.exec(html);
+  assert.ok(loadButton);
+  assert.doesNotMatch(html, /value="Run Script\.\.\."/);
+  assert.match(html, /value="Continue"/);
+
+  const reads = [];
+  const executions = [];
+  let edits = 0;
+  const text = '# Normal & "notes"';
+  const sample = { name: 'Normal & "notes".mescript', text: JSON.stringify({ scriptText: text, mescript: btoa(text) }) };
+  Object.assign(context, { atob, currentView: 20, wsstack: {}, resetScriptButton: () => { edits++; } });
+  // 只观察是否到达执行入口，整个用例只用含普通标点的文本。
+  context.script_setup = (value) => {
+    executions.push(value);
+    return { start: (interval) => executions.push(interval) };
+  };
+  context.FileReader = class {
+    readAsText(file) { reads.push(() => this.onload({ target: { result: file.text } })); }
+  };
+  element('blockfilter').value = '';
+  element('scriptarea').value = '# Existing';
+  element('scriptopen').files = [sample];
+
+  context.legacyStaticHandlers[Number(loadButton[1])]({});
+  assert.equal(element('id_dialogtitle').innerHTML, 'Load Script');
+  context.dialogclose(1);
+  context.currentView = 8;
+  reads.shift()();
+  assert.deepEqual(executions, []);
+  assert.equal(edits, 0);
+  assert.equal(element('scriptarea').value, '# Existing');
+
+  const drop = { dataTransfer: { files: [sample] } };
+  context.documentFileSelectHandler(drop);
+  assert.equal(reads.length, 0);
+  assert.match(element('id_dialogMessage').innerHTML, /Open the Script Editor/);
+  context.dialogclose(1);
+  context.currentView = 21;
+  let storageFile;
+  context.UploadToStorage = (file) => { storageFile = file; };
+  context.documentFileSelectHandler(drop);
+  assert.equal(storageFile, sample);
+
+  context.currentView = 20;
+  context.documentFileSelectHandler(drop);
+  reads.shift()();
+  assert.equal(element('scriptarea').value, text);
+  assert.equal(edits, 1);
+  assert.deepEqual(executions, []);
+
+  context.currentView = 8;
+  context.script_runScriptDlg('run');
+  assert.equal(element('id_dialogtitle').innerHTML, 'Run Script');
+  context.dialogclose(1);
+  context.currentView = 20;
+  reads.shift()();
+  assert.deepEqual(executions, [text, 100]);
+  assert.equal(edits, 1);
 });
 
 test('高级页将远程服务器和定时唤醒名称按原文显示', async () => {
