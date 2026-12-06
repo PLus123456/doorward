@@ -7,7 +7,7 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { buildLegacy } from '../../tools/build-legacy.mjs';
-import { compileLegacy, selectFeatures } from '../../tools/legacy/compiler.mjs';
+import { compileLegacy, compileLegacyScriptRunner, selectFeatures } from '../../tools/legacy/compiler.mjs';
 import { dispatchLegacyAction, trackLegacyActivity } from '../../tools/legacy/events.mjs';
 import { createLegacyComm, legacyFrame, parseStorageListing } from '../../tools/legacy/transport.mjs';
 import { LEGACY_PANELS, parseLegacyRequest } from '../legacy-request.mjs';
@@ -169,6 +169,98 @@ async function legacyRenderingFixture() {
   runInNewContext(common + '\n' + compileLegacy(page).script, context);
   return { context, element };
 }
+
+test('高级脚本编辑器通过 Load 保留块键和参数原值，页面使用转义文本及数字编号', async () => {
+  const { context, element } = await legacyRenderingFixture();
+  const runner = await readFile(new URL('../../web/amt-script-0.2.0.js', import.meta.url), 'utf8');
+  Object.assign(context, { window: context, Blob, atob, btoa, currentView: 20,
+    rstr_md5: () => assert.fail('导入不执行脚本'), });
+  runInNewContext(compileLegacyScriptRunner(runner), context);
+  let scriptText = '';
+  Object.defineProperty(element('scriptarea'), 'value', {
+    get: () => scriptText,
+    set: (value) => { scriptText = value.replace(/\r\n?/g, '\n'); },
+  });
+  context.FileReader = class {
+    readAsText(file) { this.onload({ target: { result: file.text } }); }
+    readAsBinaryString(file) { this.onload({ target: { result: file.bytes } }); }
+  };
+  element('blockfilter').value = '';
+
+  const label = 'Desk & "North" < 2';
+  const shown = 'Desk &amp; &quot;North&quot; &lt; 2';
+  const key = 'Plan & "North"';
+  const paramKey = 'Note & "Name"';
+  const choice = 'West & "2"';
+  const vars = {
+    [paramKey]: { name: label, desc: label, value: label, type: 1, maxlength: 32 },
+    count: { name: 'Count', desc: label, value: 2, type: 2 },
+    room: { name: 'Room', desc: label, value: choice, type: 3, values: { [choice]: label, east: 'East & "1"' } },
+    privateText: { name: 'Masked text', desc: label, value: 'Example only', type: 4 },
+    rooms: { name: 'Rooms', desc: label, value: [choice], type: 5, values: { [choice]: label, east: 'East & "1"' } },
+    attachment: { name: 'File', desc: label, value: '', type: 6 },
+  };
+  const block = { name: label, desc: label, vars, code: '' };
+  const data = {
+    blocks: { [key]: block },
+    scriptBlocks: [{ id: 1, xname: key, vars: { [paramKey]: { value: 'Saved & "note"' } } }],
+  };
+  element('scriptopen').files = [{ text: JSON.stringify(data) }];
+  context.script_runScriptDlg();
+  context.dialogclose(1);
+  const palette = element('blocks').innerHTML;
+  assert.ok(palette.includes(`title="${shown}">${shown}</div>`));
+  assert.ok(!palette.includes(key));
+  const add = /data-legacy-dblclick=fixture:(script_faddblock\(0\))/.exec(palette)?.[1];
+  assert.ok(add);
+  assert.ok(element('scriptblocks').innerHTML.includes('Saved &amp; &quot;note&quot;'));
+  assert.ok(element('scriptblocks').innerHTML.includes('*****'));
+  element('blockfilter').value = '"North"';
+  context.script_fonfilterchanged();
+  assert.equal(element('sblock_0').style.display, '');
+  dispatchLegacyAction(add, {}, {}, context);
+  assert.equal(context.script_BlockScript[1].xname, key);
+
+  const row = { id: 'xblock_0' };
+  const edit = { parentElement: row, hasAttribute: (name) => name === 'data-script-edit' };
+  context.script_fonclick({ target: edit });
+  assert.equal(element('id_dialogtitle').innerHTML, shown);
+  const fields = element('id_dialogOptions').innerHTML;
+  assert.ok(fields.includes(`title="${shown}" id=scriptXvalue_0`));
+  assert.ok(fields.includes(' id=scriptXvalue_0 value="Saved &amp; &quot;note&quot;" maxlength=32'));
+  assert.ok(fields.includes(`<option value=0 selected>${shown}</option>`));
+  assert.ok(fields.includes(`id=scriptXvaluex_4-0 checked>${shown}`));
+  assert.ok(fields.includes('type=password autocomplete=off'));
+  assert.ok(!fields.includes(paramKey));
+  element('scriptXvalue_0').value = 'Edited & "note"';
+  element('scriptXvalue_1').value = '3';
+  element('scriptXvalue_2').value = '1';
+  element('scriptXvalue_3').value = 'Example edit';
+  element('scriptXvaluex_4-1').checked = true;
+  element('scriptXvalue_5').files = [{ bytes: 'Normal & "file"' }];
+  context.dialogclose(1);
+
+  let exported;
+  context.saveAs = (blob) => { exported = blob; };
+  element('scriptsavename').value = 'normal.mescript';
+  context.script_saveScript();
+  context.dialogclose(1);
+  const saved = JSON.parse(await exported.text());
+  assert.equal(saved.blocks[key].name, label);
+  assert.equal(saved.scriptBlocks[0].xname, key);
+  const parameters = saved.scriptBlocks[0].vars;
+  assert.equal(parameters[paramKey].value, 'Edited & "note"');
+  assert.equal(parameters.room.value, 'east');
+  assert.deepEqual(parameters.rooms.value, ['east']);
+  assert.equal(atob(parameters.attachment.value), 'Normal & "file"');
+
+  context.script_feditblock(0);
+  assert.equal(element('id_dialogtitle').innerHTML, `Edit ${shown}`);
+  context.dialogclose(1);
+  assert.ok(element('scriptarea').value.includes(`#id=${key}`));
+  context.script_onScriptRead({ target: { result: JSON.stringify({ scriptText: '"Check&Status"' }) } });
+  assert.ok(element('id_dialogMessage').innerHTML.includes('&quot;Check&amp;Status&quot;'));
+});
 
 test('高级页将远程服务器和定时唤醒名称按原文显示', async () => {
   const { context, element } = await legacyRenderingFixture();

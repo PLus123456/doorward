@@ -2296,7 +2296,7 @@
             if (currentView == 102 && filename.endsWith('.bin')) { f = usb_onSetupBinRead; }
             // ###END###{USBSetup}
             // ###BEGIN###{Scripting}
-            if (wsstack != null && (filename.endsWith('.mescript') || filename.endsWith('.meblocks'))) { f = script_onScriptRead; }
+            if (wsstack != null && (filename.endsWith('.mescript') || filename.endsWith('.meblocks'))) { script_readFile(e.dataTransfer.files[0]); return; }
             // ###END###{Scripting}
             // ###BEGIN###{SessionRecording}
             if (currentView == 104 && filename.endsWith('.mcrec')) { srec_ondrop(e); return; }
@@ -11929,38 +11929,63 @@
             if (r != 1) return;
             var x = Q('scriptopen');
             if (x.files.length != 1) return;
+            script_readFile(x.files[0]);
+        }
+
+        function script_readFile(file) {
             var reader = new FileReader();
             reader.onload = script_onScriptRead;
-            reader.readAsBinaryString(x.files[0]);
+            reader.onerror = function () { messagebox("Run Script", "Unable to read the script file."); };
+            reader.readAsText(file);
         }
 
         // Called once the script is decoded, get the script setup and start running it.
         function script_onScriptRead(file) {
-            var x;
-            try { x = JSON.parse(file.target.result); } catch (e) {}
+            var x, compiled;
+            try {
+                x = JSON.parse(file.target.result);
+                if (!x || typeof x !== 'object' || Array.isArray(x)) throw new Error();
+                if (x['mescript']) {
+                    if (typeof x['mescript'] !== 'string') throw new Error();
+                    compiled = atob(x['mescript']);
+                }
+            } catch (e) {
+                messagebox("Run Script", "Invalid script file.");
+                return;
+            }
             // ###BEGIN###{Scripting-Editor}
             if (currentView == 20) {
                 // Load script into editor
-                if (x['scriptText']) Q('scriptarea').value = x['scriptText'];
-                if (x['mescript']) Q('compiledarea').value = rstr2hex(atob(x['mescript']));
-                if (x['blocks']) { script_setBuildBlocks(x['blocks']); scriptViewButton(1); } else { script_setBuildBlocks(); scriptViewButton(0); }
-                if (x['scriptBlocks']) { script_BlockScript = x['scriptBlocks']; } else { if (!script_BuildingBlocks) { script_BlockScript = []; } }
+                if (!['scriptText', 'mescript', 'blocks', 'scriptBlocks'].some(function (key) { return Object.hasOwn(x, key); }) ||
+                    (x['blocks'] != null && !script_record(x['blocks'])) ||
+                    (x['scriptBlocks'] != null && !Array.isArray(x['scriptBlocks']))) {
+                    messagebox("Run Script", "Invalid script file.");
+                    return;
+                }
+                script_setBuildBlocks(x['blocks']);
+                if (Array.isArray(x['scriptBlocks'])) script_BlockScript = x['scriptBlocks'].filter(script_record);
+                else if (!script_BuildingBlocks) script_BlockScript = [];
+                script_BlockScriptSelectedId = null;
 
-                // Update the scriptBlocks to the latest blocks. This is does because we may update an existing script to new blocks.
-                for (var i in script_BlockScript) {
+                // Update existing instances without losing their saved parameter values.
+                for (var i = 0; i < script_BlockScript.length; i++) {
                     var block = script_BlockScript[i];
-                    var xblock = script_BuildingBlocks[block['xname']];
-                    if (xblock) {
+                    var xblock = script_own(script_BuildingBlocks, script_text(block['xname']));
+                    if (script_record(xblock)) {
                         var b = Clone(xblock); // Clone a new block, then set all the variables.
                         b['id'] = block['id'];
                         b['xname'] = block['xname'];
-                        for (var j in b.vars) { if (block.vars[j]) { b.vars[j]['value'] = block.vars[j]['value']; } }
+                        for (var j of script_parameterKeys(b)) {
+                            var saved = script_own(block.vars, j);
+                            if (script_record(saved) && Object.hasOwn(saved, 'value')) b.vars[j]['value'] = saved['value'];
+                        }
                         script_BlockScript[i] = b;
                     }
                 }
 
                 // Reset the script state
                 fupdatescript();
+                if (!script_BuildingBlocks) Q('scriptarea').value = script_text(x['scriptText']);
                 delete scriptstate;
                 resetScriptButton();
                 return;
@@ -11985,7 +12010,7 @@
             // ###BEGIN###{Mode-WebSite}
             startvars['_mode'] = 'WebSite';
             // ###END###{Mode-WebSite}
-            if (x && x['mescript']) scriptstate = script_setup(atob(x['mescript']), startvars);
+            if (compiled) scriptstate = script_setup(compiled, startvars);
             if (scriptstate) {
                 scriptstate.wsstack = wsstack;
                 scriptstate.amtstack = amtstack;
@@ -12037,11 +12062,32 @@
 // ###BEGIN###{Scripting-Editor}
         
         var script_BuildingBlocks; // List of block that can be used to build a script. This is shown on the list side.
+        var script_BuildingBlockKeys = []; // Visible palette blocks in display order.
         var script_StartingBuildingBlocks; // List of block that can be used to build a script when you get started.
         var script_BlockScript = []; // List of blocks that are part of the current script.
         var script_BlockScriptSelectedId = null; // The identifier of the currently selected block.
         var script_BuilderView = 0; // 0 = Editor View, 1 = Builder View
         var editscriptstate; // This is the instance of the script runner used by the editor. This is different from the runner used by the web page.
+
+        function script_record(value) { return value != null && typeof value === 'object' && !Array.isArray(value); }
+        function script_keys(value) { return value != null && typeof value === 'object' ? Object.keys(value) : []; }
+        function script_own(value, key) { return value != null && Object.hasOwn(value, key) ? value[key] : undefined; }
+        function script_parameterKeys(block) { return script_keys(block.vars).filter(function (key) { return script_record(block.vars[key]); }); }
+        function script_text(value) {
+            var type = typeof value;
+            return type === 'string' || type === 'number' || type === 'boolean' ? String(value) : '';
+        }
+        function script_valueText(value) { return Array.isArray(value) ? value.map(script_text).join(',') : script_text(value); }
+        function script_escape(value) { return EscapeHtml(script_valueText(value)); }
+
+        function script_index(value, length) {
+            var index = Number(value);
+            return String(index) === value && Number.isSafeInteger(index) && index >= 0 && index < length ? index : null;
+        }
+
+        function script_indexFromId(id, prefix, length) {
+            return id && id.startsWith(prefix) ? script_index(id.slice(prefix.length), length) : null;
+        }
 
         // ###BEGIN###{!Mode-Firmware}
         function scriptLoadStartingBlocks() {
@@ -12084,21 +12130,21 @@
 
         // Display the list of construction script block on the left side.
         function script_setBuildBlocks(blocks) {
-            script_BuildingBlocks = blocks;
+            script_BuildingBlocks = script_record(blocks) ? blocks : undefined;
+            script_BuildingBlockKeys = script_keys(script_BuildingBlocks).filter(function (key) {
+                return !key.startsWith('_') && script_record(blocks[key]);
+            });
             var x = '';
-            if (blocks) {
-                for (var i in blocks) {
-                    if (i.charCodeAt(0) != 95) {
-                        x += '<div id=sblock_' + i + ' style=cursor:pointer;background-color:#ccc;width:auto;padding:5px;margin:2px ondblclick=script_faddblock("' + i + '") draggable=true ondragstart=script_fondragstart(event,this) ondragend=script_fondragend(event,this) title="' + blocks[i]['desc'] + '"';
-                        // ###BEGIN###{ContextMenus}
-                        var cmenus = [];
-                        cmenus.push("Add " + '#script_faddblock("' + i + '")');
-                        cmenus.push("Edit..." + '#script_feditblock("' + i + '")');
-                        x += ' cm=\"' + cmenus.join('|') + '\"';
-                        // ###END###{ContextMenus}
-                        x += '>' + blocks[i]['name'] + '</div>';
-                    }
-                }
+            for (var i = 0; i < script_BuildingBlockKeys.length; i++) {
+                var block = blocks[script_BuildingBlockKeys[i]];
+                x += '<div id=sblock_' + i + ' style=cursor:pointer;background-color:#ccc;width:auto;padding:5px;margin:2px ondblclick=script_faddblock(' + i + ') draggable=true ondragstart=script_fondragstart(event,this) ondragend=script_fondragend(event,this) title="' + script_escape(block.desc) + '"';
+                // ###BEGIN###{ContextMenus}
+                var cmenus = [];
+                cmenus.push("Add " + '#script_faddblock(' + i + ')');
+                cmenus.push("Edit..." + '#script_feditblock(' + i + ')');
+                x += ' cm=\"' + cmenus.join('|') + '\"';
+                // ###END###{ContextMenus}
+                x += '>' + script_escape(block.name) + '</div>';
             }
             QH('blocks', x);
             script_fonfilterchanged();
@@ -12106,40 +12152,55 @@
         }
 
         // Add a new block to the end of the block script. This is called when you right click on a block and hit "Add" in the context menu.
-        function script_faddblock(h) {
-            var b = Clone(script_BuildingBlocks[h]); // To add a new block to the script, clone the block, assign it a random id and set the xname to the name of the block.
+        function script_createBlock(index) {
+            var key = script_BuildingBlockKeys[index];
+            var block = script_own(script_BuildingBlocks, key);
+            if (typeof key !== 'string' || !script_record(block)) return;
+            var b = Clone(block);
             b['id'] = Math.random();
-            b['xname'] = h;
+            b['xname'] = key;
+            return b;
+        }
+
+        function script_faddblock(index) {
+            var b = script_createBlock(index);
+            if (!b) return;
             script_BlockScript.push(b); // Now that a block is created, add it at the end of the script and set it as the selected block.
             script_BlockScriptSelectedId = script_BlockScript.length - 1;
             fupdatescript(); // Re-display the list of script blocks. The selected block will also be highlighted.
         }
 
         // Edit a script block
-        function script_feditblock(h) {
+        function script_feditblock(index) {
             if (xxdialogMode) return;
-            setDialogMode(11, format("Edit {0}", script_BuildingBlocks[h]['name']), 3, script_feditblockEx, 'Edit this block? This operation will reset the block editor and load the block code into the code editor.', h);
+            var key = script_BuildingBlockKeys[index];
+            var block = script_own(script_BuildingBlocks, key);
+            if (typeof key !== 'string' || !script_record(block)) return;
+            setDialogMode(11, 'Edit ' + script_escape(block.name), 3, script_feditblockEx, 'Edit this block? This operation will reset the block editor and load the block code into the code editor.', { key: key, block: block });
         }
 
         // Called when the script block edit dialog is closed.
-        function script_feditblockEx(button, h) {
+        function script_feditblockEx(button, entry) {
+            if (button != 1) return;
             script_newScriptDlgOk();
             scriptViewButton(0);
-            var x = '', b = script_BuildingBlocks[h];
-            x += '##!BLOCK!##\r\n#id=' + h + '\r\n#name=' + b['name'] + '\r\n#desc=' + b['desc'] + '\r\n##!BLOCK!##\r\n';
-            for (var i in b['vars']) {
+            var x = '', b = entry.block;
+            x += '##!BLOCK!##\r\n#id=' + entry.key + '\r\n#name=' + script_text(b.name) + '\r\n#desc=' + script_text(b.desc) + '\r\n##!BLOCK!##\r\n';
+            for (var i of script_parameterKeys(b)) {
                 var v = b['vars'][i];
-                x += '##!VAR!##\r\n#id=' + i + '\r\n#name=' + v['name'] + '\r\n#desc=' + v['desc'] + '\r\n#type=' + v['type'] + '\r\n';
-                if (v['maxlength']) { x += '#maxlength=' + v['maxlength'] + '\r\n'; }
-                if (v['values']) { for (var j in v['values']) { x += '#values-' + j +'=' + v['values'][j] + '\r\n'; } }
-                x += '#value=' + v['value'] + '\r\n##SWAP %%%' + i + '%%% ' + v['value'] + '\r\n';
+                x += '##!VAR!##\r\n#id=' + i + '\r\n#name=' + script_text(v.name) + '\r\n#desc=' + script_text(v.desc) + '\r\n#type=' + script_text(v.type) + '\r\n';
+                if (v['maxlength']) { x += '#maxlength=' + script_text(v['maxlength']) + '\r\n'; }
+                for (var j of script_keys(v.values)) { x += '#values-' + j +'=' + script_text(v.values[j]) + '\r\n'; }
+                x += '#value=' + script_valueText(v.value) + '\r\n##SWAP %%%' + i + '%%% ' + script_valueText(v.value) + '\r\n';
             }
-            x += '##!VAR!##\r\n##SWAP %%%~%%% 0\r\n\r\n##!BLOCK!##\r\n' + b['code'] + '\r\n##!BLOCK!##\r\n';
+            x += '##!VAR!##\r\n##SWAP %%%~%%% 0\r\n\r\n##!BLOCK!##\r\n' + script_text(b.code) + '\r\n##!BLOCK!##\r\n';
             Q('scriptarea').value = x;
         }
 
         function script_fConvertScriptToJsonBlock(script) {
-            var result = {}, scriptparts = script.split('##!BLOCK!##\n'), scriptlines = scriptparts[1].split('\n');
+            var result = Object.create(null), scriptparts = script.split('##!BLOCK!##\n');
+            if (scriptparts.length < 4) return null;
+            var scriptlines = scriptparts[1].split('\n');
 
             // Parse information part
             for (var i in scriptlines) {
@@ -12148,11 +12209,11 @@
             }
 
             // Parse variables part
-            result['vars'] = {};
-            scriptvariables = scriptparts[2].split('##!VAR!##\n');
+            result['vars'] = Object.create(null);
+            var scriptvariables = scriptparts[2].split('##!VAR!##\n');
             for (var i in scriptvariables) {
                 scriptlines = scriptvariables[i].split('\n');
-                var v = {}, values = {}, valueslen = 0;
+                var v = Object.create(null), values = Object.create(null), valueslen = 0;
                 for (var j in scriptlines) {
                     var s = scriptlines[j].split('=');
                     if ((s.length == 2) && (s[1])) {
@@ -12180,7 +12241,7 @@
             // Package the result
             var id = result.id;
             delete result.id;
-            var r = {};
+            var r = Object.create(null);
             r[id] = result;
             return JSON.stringify(r, null, '  ');
         }
@@ -12201,9 +12262,9 @@
         // Filer the list of blocks on the left side list.
         function script_fonfilterchanged() {
             var filter = Q('blockfilter').value.toLowerCase();
-            for (var i in script_BuildingBlocks) {
-                // Script blocks that start with "_" are hidden blocks and should never be shown.
-                if (i.charCodeAt(0) != 95) { QV('sblock_' + i, (script_BuildingBlocks[i]['name'].toLowerCase().indexOf(filter) >= 0 || script_BuildingBlocks[i]['desc'].toLowerCase().indexOf(filter) >= 0)); }
+            for (var i = 0; i < script_BuildingBlockKeys.length; i++) {
+                var block = script_BuildingBlocks[script_BuildingBlockKeys[i]];
+                QV('sblock_' + i, script_text(block.name).toLowerCase().includes(filter) || script_text(block.desc).toLowerCase().includes(filter));
             }
         }
 
@@ -12215,14 +12276,16 @@
             hideContextMenu(); // Any click on this area must close the context menu
             // ###END###{ContextMenus}
             if (xxdialogMode) return;
-            script_BlockScriptSelectedId = null;
-            if (t) { t = fgetParentWithId(t); if (t.id.startsWith('xblock_')) { script_BlockScriptSelectedId = t.id.substring(7); } } // Figure out what block was clicked on
-            fupdatescript(); // This will show the currently selected block in a different color.
+            var row = fgetParentWithId(t || e.target);
+            var index = script_indexFromId(row && row.id, 'xblock_', script_BlockScript.length);
+            script_BlockScriptSelectedId = index;
             haltEvent(e);
+            if (index != null && e.target?.hasAttribute?.('data-script-edit')) return script_foneditclick(index);
+            fupdatescript();
 
             // Figure out if this is a double click. We need two clicks on the same object within 250ms.
-            if (script_fonclickDblClickDetectIndex == script_BlockScriptSelectedId && (new Date().getTime() - script_fonclickDblClickDetectTime) < 250) { return script_foneditclick(script_BlockScriptSelectedId); }
-            script_fonclickDblClickDetectIndex = script_BlockScriptSelectedId;
+            if (index != null && script_fonclickDblClickDetectIndex == index && (new Date().getTime() - script_fonclickDblClickDetectTime) < 250) { return script_foneditclick(index); }
+            script_fonclickDblClickDetectIndex = index;
             script_fonclickDblClickDetectTime = new Date().getTime();
         }
 
@@ -12235,146 +12298,150 @@
         // Called when you drop a block on the block script area. This code will add or move a block into it's new place.
         function script_fondrop(e, t) {
             if (xxdialogMode) return;
-            t = fgetParentWithId(t);
-            var b, x = e.dataTransfer.getData('scriptbuilder/block'), dp = parseInt(t.id.substring(7));
+            var x = e.dataTransfer.getData('scriptbuilder/block');
             if (x == '') { documentFileSelectHandler(e); return; }
-            if (x.startsWith("sblock_")) {
+            haltEvent(e);
+            var row = fgetParentWithId(e.target || t);
+            var dp = row && row.id === 'scriptblocks' ? script_BlockScript.length : script_indexFromId(row && row.id, 'xblock_', script_BlockScript.length);
+            if (dp == null) return;
+            var b, paletteIndex = script_indexFromId(x, 'sblock_', script_BuildingBlockKeys.length);
+            if (paletteIndex != null) {
                 // Create a new script block
-                b = Clone(script_BuildingBlocks[x.substring(7)]);
-                b['id'] = Math.random();
-                b['xname'] = x.substring(7);
+                b = script_createBlock(paletteIndex);
+                if (!b) return;
             } else {
                 // Pull an existing script block from the list
-                var i = parseInt(x.substring(7));
-                b = script_BlockScript[i];
-                script_BlockScript.splice(i, 1);
+                var i = script_indexFromId(x, 'xblock_', script_BlockScript.length);
+                if (i == null) return;
+                b = script_BlockScript.splice(i, 1)[0];
                 if (dp > i) dp--;
             }
-            if (t.id == 'scriptblocks') {
-                // Put the block at the end of the list
-                if (b) script_BlockScript.push(b);
-                script_BlockScriptSelectedId = script_BlockScript.length - 1;
-            } else {
-                // Insert the block within the list, above the drop point
-                script_BlockScript.splice(dp, 0, b);
-                script_BlockScriptSelectedId = dp;
-            }
+            script_BlockScript.splice(dp, 0, b);
+            script_BlockScriptSelectedId = dp;
             fupdatescript();
-            haltEvent(e);
         }
 
         // Called when you hit "Edit..." on a block, displays a dialog box with all block attributes.
         function script_foneditclick(h) {
-            if (xxdialogMode) return;
+            if (xxdialogMode || !Number.isSafeInteger(h)) return;
             var block = script_BlockScript[h];
+            if (!block) return;
             script_BlockScriptSelectedId = h;
             fupdatescript();
 
-            if (block != null) {
-                var b = block['vars'] ? 7 : 5;
-                var c = block['desc'] + '<br><br>';
-                if (block['vars']) {
-                    // For each variable in a block, add the proper input control for this variable and set the control to the current value.
-                    for (var i in block['vars']) {
-                        var d = block['vars'][i]['value'];
-                        var attributes = '';
-                        // Block values can be on type 1:Text,2:Number,3:DropDownList,4:password,5:MultiSelect
-                        if (block['vars'][i]['maxlength']) attributes += (' maxlength=' + block['vars'][i]['maxlength']);
-                        if (block['vars'][i]['type'] == 2) { attributes += ' onkeypress=\'return numbersOnly(event)\'' }
-                        if (block['vars'][i]['type'] == 1 || block['vars'][i]['type'] == 2) { d = '<input title="' + block['vars'][i]['desc'] + '" id=scriptXvalue_' + i + ' value="' + block['vars'][i]['value'] + '" ' + attributes + ' style=width:100%></input>'; }
-                        if (block['vars'][i]['type'] == 3) {
-                            d = '<select title=\'' + block['vars'][i]['desc'] + '\' id=scriptXvalue_' + i + ' style=width:100%;padding:0;margin:0>';
-                            for (var j in block['vars'][i]['values']) { d += '<option value=' + j + (j == block['vars'][i]['value'] ? ' selected' : '') + '>' + block['vars'][i]['values'][j] + '</option>'; }
-                            d += '</select>';
-                        }
-                        if (block['vars'][i]['type'] == 4) { d = '<input type=password autocomplete=off title="' + block['vars'][i]['desc'] + '" id=scriptXvalue_' + i + ' value="' + block['vars'][i]['value'] + '" ' + attributes + ' style=width:100%></input>'; }
-                        if (block['vars'][i]['type'] == 5) { d = ''; }
-                        if (block['vars'][i]['type'] == 6) { d = '<input type=file title="' + block['vars'][i]['desc'] + '" id=scriptXvalue_' + i + ' ' + attributes + ' style=width:100%></input>'; }
-                        c += '<table style=width:100% title="' + block['vars'][i]['desc'] + '"><td style=width:120px>' + block['vars'][i]['name'] + '<td><b>' + d + '</b></table>';
-                        if (block['vars'][i]['type'] == 5) {
-                            var x = '';
-                            c += '<ul id=scriptXvalue_' + i + ' style="list-style-type:none;height:100px;overflow:auto;width:100%;border:1px solid #000;background-color:white;overflow-x:hidden;margin:0;padding:0">';
-                            for (var y in block['vars'][i]['values']) {
-                                var xc = '';
-                                if (block['vars'][i]['value'].indexOf(y) >= 0) xc = ' checked';
-                                c += '<li><label><input type=checkbox id=scriptXvaluex_' + i + '-' + y + '' + xc + '>' + block['vars'][i]['values'][y] + '</label></li>';
-                            }
-                            c += '</ul>';
-                        }
-                    }
+            var keys = script_parameterKeys(block);
+            var content = script_escape(block.desc) + '<br><br>';
+            keys.forEach(function (key, i) {
+                var param = block.vars[key];
+                var type = Number(script_text(param.type));
+                var title = script_escape(param.desc);
+                var control = ' title="' + title + '" id=scriptXvalue_' + i;
+                var value = script_escape(param.value);
+                var max = Number(script_text(param.maxlength));
+                var length = Number.isSafeInteger(max) && max > 0 ? ' maxlength=' + max : '';
+                var input = value;
+                var choices = script_keys(param.values);
+                if (type === 1 || type === 2 || type === 4) {
+                    var attributes = type === 2 ? ' onkeypress=\'return numbersOnly(event)\'' : '';
+                    if (type === 4) attributes = ' type=password autocomplete=off';
+                    input = '<input' + attributes + control + ' value="' + value + '"' + length + ' style=width:100%>';
+                } else if (type === 3) {
+                    input = '<select' + control + ' style=width:100%;padding:0;margin:0>';
+                    choices.forEach(function (choice, j) {
+                        input += '<option value=' + j + (choice === script_text(param.value) ? ' selected' : '') + '>' + script_escape(param.values[choice]) + '</option>';
+                    });
+                    input += '</select>';
+                } else if (type === 5) {
+                    input = '';
+                } else if (type === 6) {
+                    input = '<input type=file' + control + length + ' style=width:100%>';
                 }
-            }
+                content += '<table style=width:100% title="' + title + '"><td style=width:120px>' + script_escape(param.name) + '<td><b>' + input + '</b></table>';
+                if (type === 5) {
+                    var selected = Array.isArray(param.value) ? param.value.map(script_text) : [script_text(param.value)];
+                    content += '<ul id=scriptXvalue_' + i + ' style="list-style-type:none;height:100px;overflow:auto;width:100%;border:1px solid #000;background-color:white;overflow-x:hidden;margin:0;padding:0">';
+                    choices.forEach(function (choice, j) {
+                        content += '<li><label><input type=checkbox id=scriptXvaluex_' + i + '-' + j + (selected.includes(choice) ? ' checked' : '') + '>' + script_escape(param.values[choice]) + '</label></li>';
+                    });
+                    content += '</ul>';
+                }
+            });
 
             // Parameters: Dialog Mode (0 = none), Dialog Title, Buttons (1 = OK, 2 = Cancel, 3 = OK & Cancel), Call back function(0 = Cancel, 1 = OK), Dialog Content (Mode 11 only)
-            setDialogMode(11, block.name, b, script_foneditclickEx, c, h);
+            setDialogMode(11, script_escape(block.name) || 'Edit Block', keys.length ? 7 : 5, script_foneditclickEx, content, h);
         }
 
         // Called when the script block edit dialog is closed.
         function script_foneditclickEx(button, tag) {
-            if (xxdialogMode) return;
+            if (xxdialogMode || !Number.isSafeInteger(tag)) return;
+            var block = script_BlockScript[tag];
+            if (!block) return;
             if (button == 2) {
                 // Delete this block
                 script_BlockScript.splice(tag, 1);
                 if (script_BlockScriptSelectedId == tag) { script_BlockScriptSelectedId = null; }
             } else {
                 // Change this block with new arguments
-                var block = script_BlockScript[tag];
-                if (block['vars']) {
-                    for (var i in block['vars']) {
-                        if (block['vars'][i]['type'] == 5) {
-                            block['vars'][i]['value'] = [];
-                            for (var y in block['vars'][i]['values']) { if (Q('scriptXvaluex_' + i + '-' + y).checked) block['vars'][i]['value'].push(y); }
-                        } else if (block['vars'][i]['type'] == 6) {
-                            var x = Q('scriptXvalue_' + i);
-                            if (x.files.length == 1) {
-                                var reader = new FileReader();
-                                reader.onload = function(file) { block['vars'][i]['value'] = btoa(file.target.result); fupdatescript(); };
-                                reader.readAsBinaryString(x.files[0]);
-                            }
-                        } else {
-                            block['vars'][i]['value'] = Q('scriptXvalue_' + i).value;
-                        }
+                script_parameterKeys(block).forEach(function (key, i) {
+                    var param = block.vars[key];
+                    var type = Number(script_text(param.type));
+                    var control = Q('scriptXvalue_' + i);
+                    if (type === 5) {
+                        param.value = script_keys(param.values).filter(function (_choice, j) { return Q('scriptXvaluex_' + i + '-' + j).checked; });
+                    } else if (type === 6 && control.files.length === 1) {
+                        var reader = new FileReader();
+                        reader.onload = function (file) { param.value = btoa(file.target.result); if (script_BlockScript.includes(block)) fupdatescript(); };
+                        reader.readAsBinaryString(control.files[0]);
+                    } else if (type === 3) {
+                        var choices = script_keys(param.values);
+                        var selected = script_index(control.value, choices.length);
+                        if (selected != null) param.value = choices[selected];
+                    } else if (type === 1 || type === 2 || type === 4) {
+                        param.value = control.value;
                     }
-                }
+                });
             }
             fupdatescript();
         }
 
         // Starting with a child element, go up one parent at a time until we find an element with an ID.
-        function fgetParentWithId(x) { while (!x.id) { x = x.parentElement; } return x; }
+        function fgetParentWithId(x) { while (x && !x.id) { x = x.parentElement; } return x; }
 
         // Displays the list of script blocks to the HTML page. Each block is displayed with it's name, attributes and an edit button.
         function fupdatescript() {
             var x = '';
-            for (var i in script_BlockScript) {
-                x += '<div id=xblock_' + i + ' style=cursor:pointer;min-height:24px;background-color:#' + ((script_BlockScriptSelectedId == i) ? 'aaa' : 'ccc') + ';width:auto;padding:5px;margin:2px draggable=true onclick=script_fonclick(event,this) ondragenter=script_fondragenter(event,this) ondragleave=script_fondragleave(event,this) ondragstart=script_fondragstart(event,this) ondragend=script_fondragend(event,this) ondrop=script_fondrop(event,this) title="' + script_BlockScript[i]['desc'] + '"';
+            for (var i = 0; i < script_BlockScript.length; i++) {
+                var block = script_BlockScript[i];
+                x += '<div id=xblock_' + i + ' style=cursor:pointer;min-height:24px;background-color:#' + ((script_BlockScriptSelectedId == i) ? 'aaa' : 'ccc') + ';width:auto;padding:5px;margin:2px draggable=true ondragenter=script_fondragenter(event,this) ondragleave=script_fondragleave(event,this) ondragstart=script_fondragstart(event,this) ondragend=script_fondragend(event,this) title="' + script_escape(block.desc) + '"';
                 // ###BEGIN###{ContextMenus}
                 var cmenus = [];
                 cmenus.push("Edit..." + '#script_foneditclick('+i+')');
                 cmenus.push("Delete" + '#script_foneditclickEx(2,'+i+')');
                 x += ' cm=\'' + cmenus.join('|') + '\'';
                 // ###END###{ContextMenus}
-                x += '><input style=float:right type=button value=Edit... onclick=script_foneditclick(' + i + ')><div style=font-size:16px><b>' + script_BlockScript[i].name + '</b>';
-                if (script_BlockScript[i]['vars']) {
-                    var r = 0;
+                x += '><input style=float:right type=button value=Edit... data-script-edit><div style=font-size:16px><b>' + script_escape(block.name) + '</b>';
+                var keys = script_parameterKeys(block);
+                if (keys.length) {
                     x += '<table class="scriptBlockVar us" cellpadding=0 cellspacing=0 style=width:100%;border-radius:5px;margin-top:8px>';
-                    for (var j in script_BlockScript[i]['vars']) {
-                        var v = script_BlockScript[i]['vars'][j]['value'];
-                        if (script_BlockScript[i]['vars'][j]['type'] == 4 && script_BlockScript[i]['vars'][j]['value'].length > 0) v = '*****';
-                        if (script_BlockScript[i]['vars'][j]['type'] == 3) v = script_BlockScript[i]['vars'][j]['values'][script_BlockScript[i]['vars'][j]['value']];
-                        if (script_BlockScript[i]['vars'][j]['type'] == 6) {
-                            if (script_BlockScript[i]['vars'][j]['value']) { v = "Binary file, " + script_BlockScript[i]['vars'][j]['value'].length + " bytes"; } else { v = "Not set"; }
+                    keys.forEach(function (key, j) {
+                        var param = block.vars[key];
+                        var type = Number(script_text(param.type));
+                        var v = script_valueText(param.value);
+                        if (type === 4 && v) v = '*****';
+                        if (type === 3) v = script_own(param.values, v) ?? v;
+                        if (type === 6) {
+                            v = v ? 'Binary file, ' + v.length + ' bytes' : 'Not set';
                         }
-                        x += '<tr title="' + script_BlockScript[i]['vars'][j]['desc'] + '"><td width=200px style="' + (r > 0 ? 'border-top:1px solid #a810a8' : '') + '"><p>' + script_BlockScript[i]['vars'][j]['name'] + '<td style="' + (r > 0 ? 'border-top:1px solid #a810a8' : '') + '">' + v;
-                        r++;
-                    }
+                        var border = j > 0 ? 'border-top:1px solid #a810a8' : '';
+                        x += '<tr title="' + script_escape(param.desc) + '"><td width=200px style="' + border + '"><p>' + script_escape(param.name) + '<td style="' + border + '">' + script_escape(v);
+                    });
                     x += '<tr><td style=height:3px></table>';
                 }
                 x += '</div></div>';
             }
-            if (x == '') { x = '<div style=\"padding:15px;color:gray\">' + "Start your script by drag & dropping blocks from the left side into this scripting box." + '<div>'; }
+            if (x == '') { x = '<div style=\"padding:15px;color:gray\">' + "Start your script by drag & dropping blocks from the left side into this scripting box." + '</div>'; }
             QH('scriptblocks', x + '<div style=height:80px></div>');
-            for (var i in script_BlockScript) { QS('xblock_' + i).borderLeft = (script_CurrentHighlightBlock == i) ? '3px solid black' : ''; }
+            script_updateBlockHighlight();
             script_blocksToScript();
         }
 
@@ -12382,24 +12449,31 @@
         function script_blocksToScript() {
             var script = '';
             if (script_BuildingBlocks) {
-                if (script_BuildingBlocks['_start']) { script += '##### Starting Block #####\r\n' + script_BuildingBlocks['_start']['code'] + '\r\n\r\n'; }
-                for (var i in script_BlockScript) {
-                    var code = script_BlockScript[i]['code'];
+                var start = script_own(script_BuildingBlocks, '_start');
+                if (start) { script += '##### Starting Block #####\r\n' + script_text(start.code) + '\r\n\r\n'; }
+                for (var i = 0; i < script_BlockScript.length; i++) {
+                    var block = script_BlockScript[i];
+                    var code = script_text(block.code);
                     code = code.split('%%%~%%%').join(i);
-                    for (var j in script_BlockScript[i]['vars']) { code = code.split('%%%' + j + '%%%').join(script_BlockScript[i]['vars'][j]['value']); }
-                    script += '##### Block: ' + script_BlockScript[i]['name'] + ' #####\r\nHighlightBlock __t ' + i + '\r\n' + code + '\r\n\r\n';
+                    for (var j of script_parameterKeys(block)) { code = code.split('%%%' + j + '%%%').join(script_valueText(block.vars[j].value)); }
+                    script += '##### Block: ' + script_text(block.name).replace(/[\r\n]/g, ' ') + ' #####\r\nHighlightBlock __t ' + i + '\r\n' + code + '\r\n\r\n';
                 }
-                if (script_BuildingBlocks['_end']) { script += '##### Ending Block #####\r\n' + script_BuildingBlocks['_end']['code'] + '\r\nHighlightBlock\r\n'; }
+                var end = script_own(script_BuildingBlocks, '_end');
+                if (end) { script += '##### Ending Block #####\r\n' + script_text(end.code) + '\r\nHighlightBlock\r\n'; }
+                Q('scriptarea').value = script;
             }
-            Q('scriptarea').value = script;
         }
 
         // Highlight a script block. This is useful to know what block the script is currently running
         var script_CurrentHighlightBlock;
+        function script_updateBlockHighlight() {
+            for (var i = 0; i < script_BlockScript.length; i++) { QS('xblock_' + i).borderLeft = (script_CurrentHighlightBlock == i) ? '3px solid black' : ''; }
+        }
+
         function script_HighlightBlock(runner, x) {
             if (runner == editscriptstate) { // Only highlight blocks if the scrpt editor is running the script. If running a script on the page, don't highlight blocks in the editor.
                 script_CurrentHighlightBlock = x;
-                for (var i in script_BlockScript) { QS('xblock_' + i).borderLeft = (script_CurrentHighlightBlock == i) ? '3px solid black' : ''; }
+                script_updateBlockHighlight();
             }
         }
 
@@ -12425,7 +12499,7 @@
         function resetScriptButton() {
             // Compile the script
             breakScriptButton();
-            Q('compiledarea').value = rstr2hex(script_compile(Q('scriptarea').value, function(m) { messagebox("Script Compile Error", m); }));
+            Q('compiledarea').value = rstr2hex(script_compile(Q('scriptarea').value, function(m) { messagebox("Script Compile Error", script_escape(m)); }));
             delete editscriptstate;
 
             // Reset the script environment
@@ -12525,8 +12599,10 @@
             if (xxdialogMode || scriptstate) return;
             if (e && (e.shiftKey == true)) {
                 // Save as script block
+                var block = script_fConvertScriptToJsonBlock(Q('scriptarea').value);
+                if (block == null) { messagebox("Script Block", "Invalid script block."); return; }
                 setDialogMode(11, "Script Block", 1, null, '<br><textarea id=scriptSaveScriptJsonBlock style=width:100%;height:200px;resize:vertical />');
-                Q('scriptSaveScriptJsonBlock').value = script_fConvertScriptToJsonBlock(Q('scriptarea').value);
+                Q('scriptSaveScriptJsonBlock').value = block;
             } else {
                 // Save as .mescript file
                 // ###BEGIN###{!Mode-NodeWebkit}
@@ -12540,7 +12616,7 @@
                     require('fs').writeFile(this.value, JSON.stringify({
                         'scriptText': Q('scriptarea').value,
                         'mescript': btoa(script_compile(Q('scriptarea').value)),
-                        'blocks': script_StartingBuildingBlocks,
+                        'blocks': script_BuildingBlocks,
                         'scriptBlocks': script_BlockScript
                     }, null, '  ').replace(/\n/g, '\r\n'), function () { });
                 }, false);
@@ -12555,7 +12631,7 @@
             var x = JSON.stringify({
                 'scriptText': Q('scriptarea').value,
                 'mescript': btoa(script_compile(Q('scriptarea').value)),
-                'blocks': script_StartingBuildingBlocks,
+                'blocks': script_BuildingBlocks,
                 'scriptBlocks': script_BlockScript
             }, null, '  ');
             saveAs(data2blob(x), Q('scriptsavename').value);
