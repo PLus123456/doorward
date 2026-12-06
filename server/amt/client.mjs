@@ -114,17 +114,21 @@ export class AmtClient {
     this.timeoutMs = timeoutMs;
   }
 
-  #channel(device, { signal } = {}) {
+  #channel(device, { signal, revalidate } = {}) {
     return new Wsman({
       resolveTarget: () => this.resolveTarget(device, 'wsman'),
       timeoutMs: this.timeoutMs,
       operationDeadline: Date.now() + 60_000,
       signal,
+      beforeSend: revalidate && (() => {
+        revalidate();
+        signal?.throwIfAborted();
+      }),
     });
   }
 
-  async probe(device, { powerOnly = false, signal } = {}) {
-    const channel = this.#channel(device, { signal });
+  async probe(device, { powerOnly = false, signal, revalidate } = {}) {
+    const channel = this.#channel(device, { signal, revalidate });
     const power = await readPower(channel, { powerOnly });
     const status = {
       reachable: true, powerState: power.state, amtVersion: channel.serverVersion,

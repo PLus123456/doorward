@@ -298,31 +298,57 @@ export function createDevices(runtime) {
     ctx.send(204);
   }
 
-  async function foregroundRead(ctx, row, kind, run) {
+  function foregroundUser(ctx, route) {
+    const user = runtime.identity.validateSession(ctx.session.id)?.user;
+    if (!user || user.id !== ctx.user.id) throw new ApiError(401, 'unauthenticated', '请先登录。');
+    if (user.mustChangePassword || user.mustEnrollTotp) throw new ApiError(403, 'setup_required', '请先完成账户设置。');
+    if (!hasRole(user, requiredRoles[route])) throw new ApiError(403, 'forbidden', '当前账户没有权限。');
+    return user;
+  }
+
+  async function foregroundRead(ctx, row, route, run, send) {
     const controller = new AbortController();
+    const { signal } = controller;
     const abort = () => controller.abort();
+    function revalidate() {
+      try {
+        foregroundUser(ctx, route);
+      } catch (error) {
+        controller.abort(error);
+      }
+    }
+    const unsubscribe = active.onRevocation({ userId: ctx.user.id, sessionId: ctx.session.id }, () => {
+      revalidate();
+      if (!signal.aborted) controller.abort(new ApiError(401, 'unauthenticated', '请先登录。'));
+    });
     // 请求体读完后仍可能断开，响应的 close 事件覆盖整个读取期间。
     ctx.res.once('close', abort);
     try {
       if (ctx.res.destroyed) abort();
-      return await reads.read({ row, kind, signal: controller.signal, userId: ctx.user.id }, run);
+      foregroundUser(ctx, route);
+      const result = await reads.read({ row, kind: route, signal, revalidate, userId: ctx.user.id }, run);
+      signal.throwIfAborted();
+      return send(result, foregroundUser(ctx, route));
     } finally {
+      unsubscribe();
       ctx.res.removeListener('close', abort);
     }
   }
 
-  async function detail(ctx, row) {
-    if (ctx.query.get('fresh') === '1' || status.needsOverview(row)) {
-      const snapshot = await foregroundRead(ctx, row, 'overview', signal => status.refresh(row, { signal }));
-      auditRejectedTarget(ctx, row, snapshot);
-      row = requireCurrent(status.reference(row));
+  function detail(ctx, row, route) {
+    function send(saved, user) {
+      const snapshot = status.current(saved);
+      ctx.send(200, {
+        ...toDevice(saved, user),
+        availablePowerActions: powerActions(saved, snapshot, user),
+        overview: snapshot.overview,
+        overviewError: snapshot.overviewError,
+      });
     }
-    const snapshot = status.current(row);
-    ctx.send(200, {
-      ...toDevice(row, ctx.user),
-      availablePowerActions: powerActions(row, snapshot, ctx.user),
-      overview: snapshot.overview,
-      overviewError: snapshot.overviewError,
+    if (ctx.query.get('fresh') !== '1' && !status.needsOverview(row)) return send(row, foregroundUser(ctx, route));
+    return foregroundRead(ctx, row, route, (signal, revalidate) => status.refresh(row, { signal, revalidate }), (snapshot, user) => {
+      auditRejectedTarget(ctx, row, snapshot);
+      send(requireCurrent(status.reference(row)), user);
     });
   }
 
@@ -332,20 +358,21 @@ export function createDevices(runtime) {
     }
   }
 
-  async function test(ctx, row) {
-    const snapshot = await foregroundRead(ctx, row, 'test', signal => status.refresh(row, { retryAuthentication: true, signal }));
-    auditRejectedTarget(ctx, row, snapshot);
-    const saved = find(row.id);
-    if (!saved || saved.connectionRevision !== row.connectionRevision) {
-      ctx.send(200, { ok: false, message: '设备设置已变更，请重新测试。' });
-      return;
-    }
-    if (!snapshot.reachable) {
-      ctx.send(200, { ok: false, message: snapshot.error.message });
-      return;
-    }
-    const version = snapshot.amtVersion ? { amtVersion: snapshot.amtVersion } : {};
-    ctx.send(200, { ok: true, ...version, message: 'AMT 连接成功。' });
+  function test(ctx, row, route) {
+    return foregroundRead(ctx, row, route, (signal, revalidate) => status.refresh(row, { retryAuthentication: true, signal, revalidate }), snapshot => {
+      auditRejectedTarget(ctx, row, snapshot);
+      const saved = find(row.id);
+      if (!saved || saved.connectionRevision !== row.connectionRevision) {
+        ctx.send(200, { ok: false, message: '设备设置已变更，请重新测试。' });
+        return;
+      }
+      if (!snapshot.reachable) {
+        ctx.send(200, { ok: false, message: snapshot.error.message });
+        return;
+      }
+      const version = snapshot.amtVersion ? { amtVersion: snapshot.amtVersion } : {};
+      ctx.send(200, { ok: true, ...version, message: 'AMT 连接成功。' });
+    });
   }
 
   async function power(ctx, row) {
@@ -413,11 +440,11 @@ export function createDevices(runtime) {
     ctx.send(202, { accepted: true });
   }
 
-  function readAmt(ctx, row, method) {
-    return foregroundRead(ctx, row, method, async signal => {
+  function readAmt(ctx, row, route, method, send) {
+    return foregroundRead(ctx, row, route, async (signal, revalidate) => {
       const reference = status.reference(row);
       try {
-        const result = await client[method](reference, { signal });
+        const result = await client[method](reference, { signal, revalidate }).finally(revalidate);
         signal.throwIfAborted();
         requireCurrent(reference);
         return result;
@@ -426,7 +453,7 @@ export function createDevices(runtime) {
         if (isAmtAuthenticationFailure(error)) status.rejectAuthentication(row, reference.authGeneration);
         throw amtApiError(error);
       }
-    });
+    }, send);
   }
 
   async function dispatch(ctx, route, row) {
@@ -436,17 +463,16 @@ export function createDevices(runtime) {
         return ctx.send(200, rows.map(device => toDevice(device, ctx.user)));
       }
       case 'POST collection': return ctx.send(201, create(ctx.body, ctx.user, ctx.audit.bind(ctx)));
-      case 'GET device': return detail(ctx, row);
+      case 'GET device': return detail(ctx, row, route);
       case 'PATCH device': return patch(ctx, row);
       case 'DELETE device': return remove(ctx, row);
-      case 'POST test': return test(ctx, row);
+      case 'POST test': return test(ctx, row, route);
       case 'POST power': return power(ctx, row);
-      case 'GET hardware': return ctx.send(200, await readAmt(ctx, row, 'hardware'));
+      case 'GET hardware': return readAmt(ctx, row, route, 'hardware', result => ctx.send(200, result));
       case 'GET events':
       case 'GET amt-audit': {
         const page = pagination(ctx.query);
-        const records = await readAmt(ctx, row, route === 'GET events' ? 'events' : 'audit');
-        return ctx.send(200, pageOf(records, page));
+        return readAmt(ctx, row, route, route === 'GET events' ? 'events' : 'audit', records => ctx.send(200, pageOf(records, page)));
       }
     }
   }

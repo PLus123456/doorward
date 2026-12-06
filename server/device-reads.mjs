@@ -7,14 +7,19 @@ const maxReads = 8;
 // 同一个读取可以有多个调用方。最后一个离开时才取消上游。
 export function startSharedRead(run, onComplete) {
   const controller = new AbortController();
-  const subscribers = new Set();
+  const subscribers = new Map();
 
-  function finish(method, value) {
-    onComplete();
-    for (const deliver of subscribers) deliver(method, value);
+  function revalidateSubscribers() {
+    for (const revalidate of subscribers.values()) revalidate?.();
   }
 
-  const done = (async () => run(controller.signal))().then(
+  function finish(method, value) {
+    revalidateSubscribers();
+    onComplete();
+    for (const deliver of subscribers.keys()) deliver(method, value);
+  }
+
+  const done = (async () => run(controller.signal, revalidateSubscribers))().then(
     result => finish('resolve', result),
     error => finish('reject', error),
   );
@@ -23,7 +28,7 @@ export function startSharedRead(run, onComplete) {
     done,
     get aborted() { return controller.signal.aborted; },
     abort(reason) { controller.abort(reason); },
-    join(signal) {
+    join(signal, revalidate) {
       return new Promise((resolve, reject) => {
         signal?.throwIfAborted();
         controller.signal.throwIfAborted();
@@ -43,7 +48,7 @@ export function startSharedRead(run, onComplete) {
           // 等待上游收尾再归还并发配额。
           void done.then(() => reject(signal.reason));
         }
-        subscribers.add(deliver);
+        subscribers.set(deliver, revalidate);
         signal?.addEventListener('abort', cancel, { once: true });
       });
     },
@@ -67,7 +72,7 @@ export function createDeviceReads() {
   let closed = false;
 
   return {
-    async read({ userId, row, kind, signal }, run) {
+    async read({ userId, row, kind, signal, revalidate }, run) {
       signal?.throwIfAborted();
       if (closed) throw new ApiError(502, 'device_unreachable', '服务正在关闭。');
       if ((perUser.get(userId) ?? 0) >= maxPerUser) throw busy();
@@ -87,7 +92,7 @@ export function createDeviceReads() {
 
       updateCount(perUser, userId, 1);
       try {
-        return await job.join(signal);
+        return await job.join(signal, revalidate);
       } finally {
         updateCount(perUser, userId, -1);
       }

@@ -95,10 +95,11 @@ export function createDeviceStatus({
     return authenticationError(row) ? failed(saved, authError, saved.readAt, saved.overviewReadAt) : saved;
   }
 
-  async function read(row, powerOnly, retryAuthentication, signal) {
+  async function read(row, powerOnly, retryAuthentication, signal, revalidate) {
     const attempt = { ...reference(row), retryAuthentication };
     try {
-      const result = await client.probe(attempt, { powerOnly, signal });
+      const result = await client.probe(attempt, { powerOnly, signal, revalidate });
+      revalidate();
       signal.throwIfAborted();
       if (retryAuthentication && stillCurrent(row)) {
         if (authenticationError(row)) {
@@ -139,6 +140,7 @@ export function createDeviceStatus({
         readAt,
       };
     } catch (error) {
+      revalidate();
       signal.throwIfAborted();
       if (isAmtAuthenticationFailure(error)) rejectAuthentication(row, attempt.authGeneration);
       const readAt = now();
@@ -151,7 +153,8 @@ export function createDeviceStatus({
     return `${row.id}:${row.connectionRevision}`;
   }
 
-  async function refresh(row, { powerOnly = false, retryAuthentication = false, signal } = {}) {
+  async function refresh(row, { powerOnly = false, retryAuthentication = false, signal, revalidate } = {}) {
+    revalidate?.();
     signal?.throwIfAborted();
     if (closed) throw new ApiError(502, 'device_unreachable', '服务正在关闭。');
     if (!stillCurrent(row)) {
@@ -166,18 +169,18 @@ export function createDeviceStatus({
       const { job } = existing;
       const adequate = !existing.powerOnly && (!retryAuthentication || existing.retryAuthentication);
       if (job.aborted) await job.done;
-      else if (powerOnly || adequate) return job.join(signal);
+      else if (powerOnly || adequate) return job.join(signal, revalidate);
       // 完整读取等待正在进行的后台快查，再开始读取详细信息。
-      else await job.join(signal);
-      return refresh(row, { powerOnly, retryAuthentication, signal });
+      else await job.join(signal, revalidate);
+      return refresh(row, { powerOnly, retryAuthentication, signal, revalidate });
     }
-    const job = startSharedRead(async readSignal => {
-      const status = await read(row, powerOnly, retryAuthentication, readSignal);
+    const job = startSharedRead(async (readSignal, revalidateSubscribers) => {
+      const status = await read(row, powerOnly, retryAuthentication, readSignal, revalidateSubscribers);
       if (!readSignal.aborted && stillCurrent(row)) cache.set(row.id, { revision: row.connectionRevision, status });
       return status;
     }, () => pending.delete(key));
     pending.set(key, { job, powerOnly, retryAuthentication });
-    return job.join(signal);
+    return job.join(signal, revalidate);
   }
 
   function tick() {

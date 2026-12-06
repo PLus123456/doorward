@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { ns, resourceUri } from '../amt/soap.mjs';
+import { resourceUri, soapDocument } from '../amt/soap.mjs';
 import { parseConfig } from '../config.mjs';
 import { createDeviceReads } from '../device-reads.mjs';
 import { createDeviceStatus } from '../devices-status.mjs';
@@ -116,6 +116,33 @@ test('最后一个概览调用者取消后不写入状态缓存，后续正常�
 });
 
 test('关闭 HTTP 硬件读取会结束上游 WS-Man 连接', { timeout: 10_000 }, async t => {
+  const started = deferred();
+  const upstreamClosed = deferred();
+  let waitForClient = true;
+  const f = await httpReads(t, ({ name, res }) => {
+    if (name !== 'CIM_Chassis') return res.writeHead(404).end();
+    if (waitForClient) {
+      res.once('close', upstreamClosed.resolve);
+      started.resolve();
+      return;
+    }
+    return firmwareInstance(res, name, { Model: '测试工作站' });
+  });
+  const hardware = `${f.path}/hardware`;
+  const caller = new AbortController();
+  const cancelled = assert.rejects(f.call(hardware, { signal: caller.signal }), { name: 'AbortError' });
+  await started.promise;
+  caller.abort();
+  await cancelled;
+  await upstreamClosed.promise;
+
+  waitForClient = false;
+  const response = await f.call(hardware);
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.data.platform, [{ label: '型号', value: '测试工作站' }]);
+});
+
+async function httpReads(t, serve) {
   const directory = await mkdtemp(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'amt-read-'));
   const config = parseConfig({
     mode: 'demo', allowHttp: true, port: 0, devicePollIntervalMs: 3_600_000,
@@ -123,22 +150,16 @@ test('关闭 HTTP 硬件读取会结束上游 WS-Man 连接', { timeout: 10_000 
     localFake: { host: '192.0.2.10', wsmanSocket: join(directory, 'w.sock'), redirectionSocket: join(directory, 'r.sock') },
     allowedTargets: [{ address: '192.0.2.10', ports: [16992] }],
   });
-  const started = deferred();
-  const upstreamClosed = deferred();
-  const chassis = resourceUri('CIM_Chassis');
-  let waitForClient = true;
-  let app;
+  const requests = [];
   const fake = createServer(async (req, res) => {
-    const parts = [];
-    for await (const part of req) parts.push(part);
-    if (!Buffer.concat(parts).includes(chassis)) return res.writeHead(404).end();
-    if (waitForClient) {
-      res.once('close', upstreamClosed.resolve);
-      started.resolve();
-      return;
-    }
-    res.end(`<s:Envelope xmlns:s="${ns.soap}"><s:Body><c:CIM_Chassis xmlns:c="${chassis}"><c:Model>测试工作站</c:Model></c:CIM_Chassis></s:Body></s:Envelope>`);
+    let body = '';
+    for await (const part of req) body += part;
+    const name = /<w:ResourceURI>([^<]+)</u.exec(body)?.[1].split('/').at(-1);
+    const method = /<a:Action>([^<]+)</u.exec(body)?.[1].split('/').at(-1);
+    requests.push(`${name}.${method}`);
+    await serve({ name, method, res });
   });
+  let app;
   t.after(async () => {
     try {
       await app?.close();
@@ -153,28 +174,141 @@ test('关闭 HTTP 硬件读取会结束上游 WS-Man 连接', { timeout: 10_000 
   initKey(config);
   app = await startServer(config);
   app.runtime.store.update(state => { state.settings.requireTotp = false; });
-  const account = { username: 'readadmin', password: randomBytes(24).toString('hex') };
-  const user = await createFirstAdmin(app.runtime, account);
+  const credentials = { username: 'readadmin', password: randomBytes(24).toString('hex') };
+  const user = await createFirstAdmin(app.runtime, credentials);
   const row = app.runtime.devices.create({
     name: '测试设备', host: '192.0.2.10', amtUser: 'fakeamt', amtPassword: randomBytes(24).toString('hex'),
   }, user);
-  const login = await fetch(`${app.origin}/api/auth/login`, {
-    method: 'POST', headers: { origin: app.origin, 'content-type': 'application/json' }, body: JSON.stringify(account),
+
+  async function login(account) {
+    let cookie = '';
+    let csrf;
+    async function call(path, { method = 'GET', body, signal } = {}) {
+      const headers = { origin: app.origin, cookie };
+      if (csrf) headers['x-csrf-token'] = csrf;
+      if (body !== undefined) headers['content-type'] = 'application/json';
+      const response = await fetch(app.origin + path, { method, headers, body: JSON.stringify(body), signal });
+      if (response.headers.has('set-cookie')) cookie = response.headers.getSetCookie().map(entry => entry.split(';', 1)[0]).join('; ');
+      const data = response.status === 204 ? null : await response.json();
+      if (path === '/api/session' && response.ok) csrf = data.csrfToken;
+      return { status: response.status, data };
+    }
+    assert.equal((await call('/api/auth/login', { method: 'POST', body: account })).status, 200);
+    assert.equal((await call('/api/session')).status, 200);
+    return call;
+  }
+  const call = await login(credentials);
+  async function addAdmin() {
+    const username = 'secondadmin';
+    const { status, data } = await call('/api/users', { method: 'POST', body: { username, displayName: '另一管理员', role: 'admin' } });
+    assert.equal(status, 201);
+    const second = await login({ username, password: data.tempPassword });
+    const next = randomBytes(24).toString('hex');
+    assert.equal((await second('/api/account/password', { method: 'POST', body: { current: data.tempPassword, next } })).status, 204);
+    assert.equal((await second('/api/session')).data.user.mustChangePassword, false);
+    return { id: data.user.id, call: second };
+  }
+  return { app, call, addAdmin, requests, user, path: `/api/devices/${row.id}` };
+}
+
+function firmwareInstance(res, name, properties, resource = name) {
+  const fields = Object.entries(properties).map(([key, value]) => `<c:${key}>${value}</c:${key}>`).join('');
+  res.end(soapDocument('', `<c:${name} xmlns:c="${resourceUri(resource)}">${fields}</c:${name}>`));
+}
+
+test('退出会话会立即结束最后一个固件读取订阅且停止枚举', { timeout: 5_000 }, async t => {
+  const started = deferred();
+  const closed = deferred();
+  const f = await httpReads(t, ({ name, method, res }) => {
+    if (name === 'CIM_Chassis') return firmwareInstance(res, name, { Model: '测试工作站' });
+    if (name !== 'CIM_Processor' || method !== 'Enumerate') return res.writeHead(404).end();
+    res.once('close', closed.resolve);
+    started.resolve();
   });
-  assert.equal(login.status, 200);
-  const cookie = login.headers.getSetCookie().map(entry => entry.split(';', 1)[0]).join('; ');
-  await login.json();
-  const hardware = `${app.origin}/api/devices/${row.id}/hardware`;
-
-  const caller = new AbortController();
-  const cancelled = assert.rejects(fetch(hardware, { headers: { cookie }, signal: caller.signal }), { name: 'AbortError' });
+  const pending = f.call(`${f.path}/hardware`);
   await started.promise;
-  caller.abort();
-  await cancelled;
-  await upstreamClosed.promise;
-
-  waitForClient = false;
-  const response = await fetch(hardware, { headers: { cookie } });
-  assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).platform, [{ label: '型号', value: '测试工作站' }]);
+  assert.deepEqual(f.app.runtime.active.list(), []);
+  assert.equal((await f.call('/api/auth/logout', { method: 'POST' })).status, 204);
+  const revoked = await pending;
+  assert.equal(revoked.status, 401);
+  assert.equal(revoked.data.error, 'unauthenticated');
+  await closed.promise;
+  assert.deepEqual(f.requests.filter(request => request.startsWith('CIM_Processor.')), ['CIM_Processor.Enumerate']);
 });
+
+test('管理员降权会取消测试连接，共享探测仍可完成另一个概览', { timeout: 5_000 }, async t => {
+  const started = deferred();
+  const gate = deferred();
+  const joined = deferred();
+  const f = await httpReads(t, async ({ name, res }) => {
+    const instances = {
+      CIM_AssociatedPowerManagementService: { PowerState: 2 },
+      AMT_GeneralSettings: { HostName: 'test-workstation' },
+      AMT_RedirectionService: { ListenerEnabled: false, EnabledState: 0 },
+    };
+    if (name === 'AMT_GeneralSettings') {
+      started.resolve();
+      await gate.promise;
+    }
+    if (Object.hasOwn(instances, name)) return firmwareInstance(res, name, instances[name]);
+    res.writeHead(404).end();
+  });
+  t.after(() => gate.resolve());
+  const tester = await f.addAdmin();
+  const handle = f.app.runtime.devices.handle;
+  f.app.runtime.devices.handle = ctx => {
+    const result = handle(ctx);
+    if (ctx.path === f.path && ctx.method === 'GET') joined.resolve();
+    return result;
+  };
+  const deviceTest = tester.call(`${f.path}/test`, { method: 'POST' });
+  await started.promise;
+  const overview = f.call(`${f.path}?fresh=1`);
+  await joined.promise;
+  assert.deepEqual(f.app.runtime.active.list(), []);
+  assert.equal((await f.call(`/api/users/${tester.id}`, { method: 'PATCH', body: { role: 'viewer' } })).status, 200);
+  const revoked = await deviceTest;
+  assert.equal(revoked.status, 401);
+  assert.equal(revoked.data.error, 'unauthenticated');
+  gate.resolve();
+  const remaining = await overview;
+  assert.equal(remaining.status, 200);
+  assert.equal(remaining.data.overview.hostname, 'test-workstation');
+  assert.equal(f.requests.filter(request => request === 'AMT_GeneralSettings.Get').length, 1);
+});
+
+for (const kind of ['hardware', 'amt-audit']) {
+  test(`会话到期后停止 ${kind} 翻页并丢弃尚未交付的结果`, { timeout: 5_000 }, async t => {
+    const started = deferred();
+    const gate = deferred();
+    const f = await httpReads(t, async ({ name, method, res }) => {
+      if (name === 'CIM_Chassis') return firmwareInstance(res, name, { Model: '测试工作站' });
+      if (name === 'CIM_Processor' && method === 'Enumerate') {
+        started.resolve();
+        await gate.promise;
+        return res.end(soapDocument('', '<n:EnumerateResponse><n:EnumerationContext>processor-page</n:EnumerationContext></n:EnumerateResponse>'));
+      }
+      if (name === 'CIM_Processor' && method === 'Pull') {
+        return res.end(soapDocument('', '<n:PullResponse><n:EndOfSequence/></n:PullResponse>'));
+      }
+      if (name === 'AMT_AuditLog' && method === 'ReadRecords') {
+        started.resolve();
+        await gate.promise;
+        return firmwareInstance(res, 'ReadRecords_OUTPUT', { ReturnValue: 0, TotalRecordCount: 0, RecordsReturned: 0 }, name);
+      }
+      res.writeHead(404).end();
+    });
+    const pending = f.call(`${f.path}/${kind}`);
+    await started.promise;
+    f.app.runtime.store.update(state => {
+      state.sessions.find(session => session.userId === f.user.id).createdAt -= 48 * 60 * 60_000;
+    });
+    gate.resolve();
+    const revoked = await pending;
+    assert.equal(revoked.status, 401);
+    assert.equal(revoked.data.error, 'unauthenticated');
+    const expected = kind === 'hardware' ? 'CIM_Processor.Enumerate' : 'AMT_AuditLog.ReadRecords';
+    const resource = expected.split('.')[0];
+    assert.deepEqual(f.requests.filter(request => request.startsWith(`${resource}.`)), [expected]);
+  });
+}

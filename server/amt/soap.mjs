@@ -154,7 +154,7 @@ export class Wsman {
     this.serverVersion = null;
   }
 
-  async #call(resource, action, body, beforeSend) {
+  async #call(resource, action, body, beforeSend = this.options.beforeSend) {
     // 只在启动下一条请求前检查整体预算，让单条请求始终拥有完整超时。
     if (this.operationDeadline !== undefined && Date.now() >= this.operationDeadline) throw new AmtError('device_unreachable');
     const response = await requestWsman({ ...this.options, body: requestDocument(resource, action, body), beforeSend });
