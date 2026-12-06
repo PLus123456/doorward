@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { AmtClient } from '../amt/client.mjs';
+import { verifyAudit } from '../audit.mjs';
 import { parseConfig } from '../config.mjs';
 import { createFirstAdmin } from '../identity.mjs';
 import { startServer } from '../service.mjs';
@@ -36,7 +38,7 @@ function api(origin, forbiddenValues) {
   };
 }
 
-async function fixture(t) {
+async function fixture(t, fakeOptions = {}) {
   const dir = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'amt-devices-'));
   let app;
   let fake;
@@ -64,7 +66,7 @@ async function fixture(t) {
   });
   initKey(config);
   fake = await startFakeAmt({
-    socketPath: config.localFake.wsmanSocket, username, password: amtPassword, offSoftStaysOn: true,
+    socketPath: config.localFake.wsmanSocket, username, password: amtPassword, offSoftStaysOn: true, ...fakeOptions,
   });
   app = await startServer({ ...config });
   // 账户的两步验证另有测试。这组验证三种角色经过真实会话执行设备操作。
@@ -330,7 +332,7 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
   const operations = records.filter(entry => entry.type === 'power' && entry.ok && entry.details.action === 'off-hard');
   assert.deepEqual(operations.map(entry => entry.details.phase), ['result', 'requested']);
   assert.equal(operations[0].details.operationId, operations[1].details.operationId);
-  assert.ok(records.some(entry => entry.type === 'power' && !entry.ok && entry.details.error === 'amt_auth_failed'));
+  assert.ok(!records.some(entry => entry.type === 'power' && entry.details.error === 'amt_auth_failed'));
   const deviceUpdates = records.filter(entry => entry.type === 'device.update' && entry.details.phase === 'result')
     .flatMap(entry => entry.details.changes);
   assert.ok(deviceUpdates.some(change => change.field === 'note' && change.before === '' && change.after === '仅改备注'));
@@ -341,6 +343,97 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
     const content = readFileSync(join(dataDir, file), 'utf8');
     for (const secret of [amtPassword, wrongPassword]) assert.ok(!content.includes(secret), '设备凭据出现在持久化文件内');
   }
+});
+
+test('电源派发前的拒绝保留在认证拒绝记录，实际派发只写一组主链记录', async t => {
+  const { app, admin, addRole, host, username, amtPassword } = await fixture(t, { omitClasses: ['AMT_BootSettingData'] });
+  const { audit, config, store } = app.runtime;
+  const added = await admin('POST', '/api/devices', { name: '测试设备', host, amtUser: username, amtPassword });
+  assert.equal(added.status, 201);
+  const { id, name } = added.data;
+  const path = '/api/devices/' + id;
+  await waitForPower(admin, 'on');
+  const operator = await addRole('operator');
+  const { user } = (await operator('GET', '/api/session')).data;
+  const power = action => operator('POST', path + '/power', { action });
+  const before = verifyAudit(config).lastSequence;
+
+  const unavailable = await power('on');
+  assert.equal(unavailable.status, 409);
+  assert.equal(unavailable.data.error, 'not_available');
+  const unavailableBoot = await power('reset-bios');
+  assert.equal(unavailableBoot.status, 502);
+  assert.equal(unavailableBoot.data.error, 'amt_error');
+
+  let reachedClient;
+  let resume;
+  const waiting = new Promise(resolve => { reachedClient = resolve; });
+  const release = new Promise(resolve => { resume = resolve; });
+  const sendPower = AmtClient.prototype.power;
+  t.mock.method(AmtClient.prototype, 'power', async function (...args) {
+    reachedClient();
+    await release;
+    return sendPower.apply(this, args);
+  });
+  const pending = power('off-hard');
+  try {
+    assert.equal(await Promise.race([waiting, pending]), undefined);
+    const busy = await power('off-soft');
+    assert.equal(busy.status, 409);
+    assert.equal(busy.data.error, 'not_available');
+    assert.equal(verifyAudit(config).lastSequence, before);
+  } finally {
+    resume();
+  }
+  assert.equal((await pending).status, 202);
+  await waitForPower(operator, 'off');
+  assert.equal(verifyAudit(config).lastSequence, before + 2);
+
+  store.update(state => Object.assign(state.devices.find(row => row.id === id), {
+    host: '192.0.2.11', connectionRevision: randomUUID(),
+  }));
+  const disallowed = await power('on');
+  assert.equal(disallowed.status, 422);
+  assert.equal(disallowed.data.error, 'host_not_allowed');
+  assert.equal(verifyAudit(config).lastSequence, before + 2);
+
+  const denials = audit.query(new URLSearchParams({ type: 'denied', deviceId: id }), user).items;
+  assert.equal(denials.length, 4);
+  for (const [action, error] of [['on', 'not_available'], ['reset-bios', 'amt_error'], ['off-soft', 'busy'], ['on', 'host_not_allowed']]) {
+    const event = denials.find(row => row.details.action === action && row.details.error === error);
+    assert.equal(event?.user, user.username);
+    assert.equal(event.deviceId, id);
+    assert.equal(event.deviceName, name);
+    assert.equal(event.ok, false);
+    assert.deepEqual(event.details, { route: 'POST /api/devices/:id/power', error, action, count: 1 });
+  }
+  const dispatched = audit.query(new URLSearchParams({ type: 'power', deviceId: id }), user).items;
+  assert.deepEqual(dispatched.map(row => [row.details.action, row.details.phase, row.ok]), [
+    ['off-hard', 'result', true], ['off-hard', 'requested', true],
+  ]);
+  assert.equal(dispatched[0].details.operationId, dispatched[1].details.operationId);
+  await app.close();
+  assert.equal(verifyAudit(config).denialRecords, 4);
+  const checkpoint = readFileSync(join(config.dataDir, 'audit-denied-checkpoint.json'), 'utf8');
+  assert.ok(!checkpoint.includes(amtPassword));
+});
+
+test('假 AMT 拒绝已派发的电源命令时保留主链意图和结果', async t => {
+  const { app, admin, host, username, amtPassword } = await fixture(t, { omitClasses: ['CIM_PowerManagementService'] });
+  const { audit, config } = app.runtime;
+  const added = await admin('POST', '/api/devices', { name: '测试设备', host, amtUser: username, amtPassword });
+  assert.equal(added.status, 201);
+  await waitForPower(admin, 'on');
+  const before = verifyAudit(config).lastSequence;
+  const response = await admin('POST', `/api/devices/${added.data.id}/power`, { action: 'off-hard' });
+  assert.equal(response.status, 502);
+  assert.equal(response.data.error, 'amt_error');
+  const records = audit.query(new URLSearchParams({ type: 'power', deviceId: added.data.id }), null).items;
+  assert.deepEqual(records.map(row => [row.details.phase, row.ok]), [['result', false], ['requested', true]]);
+  assert.equal(records[0].details.error, 'amt_error');
+  assert.equal(records[0].details.operationId, records[1].details.operationId);
+  assert.equal(verifyAudit(config).lastSequence, before + 2);
+  assert.deepEqual(audit.query(new URLSearchParams({ type: 'denied' }), null).items, []);
 });
 
 test('电源派发使用当前会话和角色，拒绝时假 AMT 状态不变', async t => {
@@ -377,6 +470,14 @@ test('电源派发使用当前会话和角色，拒绝时假 AMT 状态不变', 
   assert.equal(sessionDenied.status, 401);
   assert.equal(sessionDenied.data.error, 'unauthenticated');
   assert.equal((await admin('GET', path + '?fresh=1')).data.power.state, 'on');
+  const records = audit.query(new URLSearchParams({ type: 'power', deviceId: created.data.id }), user).items;
+  for (const code of ['forbidden', 'unauthenticated']) {
+    const result = records.find(row => row.details.error === code);
+    assert.equal(result?.ok, false);
+    const operation = records.filter(row => row.details.operationId === result.details.operationId);
+    assert.deepEqual(operation.map(row => row.details.phase), ['result', 'requested']);
+  }
+  assert.deepEqual(audit.query(new URLSearchParams({ type: 'denied' }), user).items, []);
 });
 
 test('后台只读电源，凭据被拒后跨重启暂停，手动测试或改凭据才恢复', async t => {

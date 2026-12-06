@@ -34,14 +34,19 @@ function routeName(method, path, upgrade) {
 
 export function recordDenial(audit, ctx, error, { upgrade = false, device, untrustedOrigin = false } = {}) {
   if (!(error instanceof ApiError)) return;
+  const power = ctx.powerDenial?.error === error ? ctx.powerDenial : null;
+  if (power?.recorded) return;
   const route = routeName(ctx.method, ctx.path, upgrade);
   const protectedRead = error.code === 'unauthenticated' && route && route !== 'GET /api/session';
-  if (!upgrade && !protectedRead && error.status !== 403 && error.code !== 'host_not_allowed') return;
+  if (!power && !upgrade && !protectedRead && error.status !== 403 && error.code !== 'host_not_allowed') return;
+  const target = power?.device ?? device;
   const event = {
-    type: 'denied', ok: false, summary: upgrade ? '流连接升级遭到拒绝。' : '请求遭到拒绝。',
+    type: 'denied', ok: false,
+    summary: power ? '电源操作未派发。' : upgrade ? '流连接升级遭到拒绝。' : '请求遭到拒绝。',
     uid: ctx.user?.id ?? null, user: ctx.user?.username ?? null, ip: ctx.ip,
-    deviceId: device?.id ?? null, deviceName: device?.name ?? null,
-    details: { route: route ?? 'HTTP 未匹配入口', error: error.code },
+    deviceId: target?.id ?? null, deviceName: target?.name ?? null,
+    details: { route: route ?? 'HTTP 未匹配入口', error: power?.reason ?? error.code,
+      ...(power ? { action: power.action } : {}) },
   };
   if (ctx.user && !untrustedOrigin) audit.denial(event);
   else audit.anonymous(event);

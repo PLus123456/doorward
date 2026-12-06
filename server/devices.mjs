@@ -355,11 +355,16 @@ export function createDevices(runtime) {
     }
     const label = powerLabels[action];
     const operationId = randomUUID();
+    const device = auditDevice(row);
     let reserved = false;
     let requested = false;
+    let rejectionReason;
     let attempt;
     try {
-      if (runningPower.has(row.id)) throw notAvailable('上一条电源命令尚未完成。');
+      if (runningPower.has(row.id)) {
+        rejectionReason = 'busy';
+        throw notAvailable('上一条电源命令尚未完成。');
+      }
       runningPower.add(row.id);
       reserved = true;
       const snapshot = await status.refresh(row);
@@ -374,29 +379,37 @@ export function createDevices(runtime) {
         if (!powerActions(row, snapshot, user).includes(action)) throw notAvailable();
       };
       authorize();
-      // 审计成功落盘后才发命令。进程中断时可从意图记录识别尚未确认的结果。
-      try {
-        ctx.audit('power', `请求 ${row.name} ${label}，等待 AMT 确认`, true,
-          { action, operationId, phase: 'requested' }, auditDevice(row));
-      } catch {
-        throw new ApiError(503, 'internal', '操作记录暂时无法写入。');
-      }
-      requested = true;
       attempt = status.reference(row);
-      await client.power(attempt, action, authorize);
+      await client.power(attempt, action, () => {
+        authorize();
+        if (requested) return;
+        // 只在第一条写命令发出前记录意图，后续写入和 Digest 重试仅复核身份。
+        try {
+          ctx.audit('power', `请求 ${row.name} ${label}，等待 AMT 确认`, true,
+            { action, operationId, phase: 'requested' }, device);
+        } catch {
+          throw new ApiError(503, 'internal', '操作记录暂时无法写入。');
+        }
+        requested = true;
+        authorize();
+      });
       status.watch(row);
     } catch (error) {
       if (attempt && isAmtAuthenticationFailure(error)) status.rejectAuthentication(row, attempt.authGeneration);
       const safe = error instanceof BootSafetyError ? notAvailable(error.message) : amtApiError(error);
-      const summary = requested ? `${row.name} ${label}未获 AMT 确认` : `${row.name} ${label}请求未发出`;
-      ctx.audit('power', summary, false,
-        { action, operationId, phase: 'result', error: safe.code }, auditDevice(row));
+      if (requested) {
+        ctx.audit('power', `${row.name} ${label}未获 AMT 确认`, false,
+          { action, operationId, phase: 'result', error: safe.code, route: 'POST /api/devices/:id/power' }, device);
+        ctx.powerDenial = { error: safe, recorded: true };
+      } else {
+        ctx.powerDenial = { error: safe, reason: rejectionReason ?? safe.code, action, device };
+      }
       throw safe;
     } finally {
       if (reserved) runningPower.delete(row.id);
     }
     ctx.audit('power', `AMT 已受理 ${row.name} 的${label}命令`, true,
-      { action, operationId, phase: 'result' }, auditDevice(row));
+      { action, operationId, phase: 'result' }, device);
     ctx.send(202, { accepted: true });
   }
 

@@ -654,8 +654,11 @@ function openAuthenticatedDenials(directory, store, key, retention, packRow) {
     const deviceId = text(event.deviceId, 128);
     const phase = text(event.details?.phase, 32).match(/^[a-z.]{1,32}$/)?.[0] ?? '';
     const kind = text(event.details?.kind, 16).match(/^[a-z]{1,16}$/)?.[0] ?? '';
+    const candidateAction = event.details?.action;
+    const action = route === 'POST /api/devices/:id/power' && typeof candidateAction === 'string' &&
+      /^[a-z-]{1,24}$/.test(candidateAction) ? candidateAction : '';
     const summary = text(event.summary, 64) || ANONYMOUS_SUMMARY[event.type];
-    const group = JSON.stringify([category, route, ip, deviceId, phase, kind, summary]);
+    const group = JSON.stringify([category, route, ip, deviceId, phase, kind, summary, ...(action ? [action] : [])]);
     const overflow = pending.size >= DENIAL_GROUP_LIMIT && !pending.has(group);
     const bucket = overflow ? event.type : group;
     let row = pending.get(bucket);
@@ -665,7 +668,7 @@ function openAuthenticatedDenials(directory, store, key, retention, packRow) {
     } else {
       const details = overflow ? { route: 'HTTP 未匹配入口', overflow: true } : {
         route, ...(event.type === 'denied' ? { error: category === 'denied' ? 'other' : category } : {}),
-        ...(phase ? { phase } : {}), ...(kind ? { kind } : {}),
+        ...(phase ? { phase } : {}), ...(kind ? { kind } : {}), ...(action ? { action } : {}),
       };
       row = makeDraft({
         type: event.type, uid: event.uid, user: text(event.user, 32), ip: overflow ? '' : ip,
