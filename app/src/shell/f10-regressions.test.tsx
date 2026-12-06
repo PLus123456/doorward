@@ -388,6 +388,7 @@ describe('review regressions', () => {
     fireEvent.click(within(reauthModal1).getByRole('button', { name: '取消' }));
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: '请重新验证身份' })).not.toBeInTheDocument();
+      expect(within(formDialog).getByRole('button', { name: '添加' })).toBeEnabled();
     });
     expect(createCalls).toHaveLength(0);
     expect((within(formDialog).getByLabelText('名称') as HTMLInputElement).value).toBe('新设备');

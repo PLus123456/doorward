@@ -119,8 +119,9 @@ describe('DeviceTerminalPage', () => {
     );
 
     await waitFor(() => {
-      expect(openTerminalSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Ctrl+C' })).toBeEnabled();
     });
+    expect(openTerminalSpy).toHaveBeenCalledTimes(1);
 
     const region = screen.getByRole('region', { name: '串口终端' });
     fireEvent.click(region);
