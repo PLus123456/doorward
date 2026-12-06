@@ -111,14 +111,35 @@ export function requestReauth(): Promise<boolean> {
 export interface ApiFetchOptions {
   method?: string;
   body?: unknown;
+  signal?: AbortSignal;
   skipCsrf?: boolean;
   skipAuthRedirect?: boolean;
   skipReauth?: boolean;
-  requireNoContent?: boolean;
+  requireLogoutConfirmation?: boolean;
+}
+
+/** 只接受原退出接口的明确确认。 */
+async function confirmsLogout(response: Response): Promise<boolean> {
+  if (response.redirected) return false;
+  if (response.status === 204) return true;
+
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0];
+  if (response.status !== 401 || contentType?.trim().toLowerCase() !== 'application/json') {
+    return false;
+  }
+
+  try {
+    const error = (await response.json()) as Partial<ApiError> | null;
+    return error?.error === 'unauthenticated';
+  } catch {
+    return false;
+  }
 }
 
 /** 统一封装的 JSON 请求方法，自动附带凭据、CSRF 请求头并处理非 2xx 错误 */
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+  const { signal } = options;
+  signal?.throwIfAborted();
   const method = (options.method ?? 'GET').toUpperCase();
   const headers: Record<string, string> = {};
 
@@ -137,13 +158,27 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     res = await fetch(path, {
       method,
       credentials: 'same-origin',
+      ...(options.requireLogoutConfirmation ? { redirect: 'error' as const } : {}),
       headers,
       body: payload,
+      signal,
     });
   } catch {
+    signal?.throwIfAborted();
     throw new ApiClientError(0, {
       error: 'network',
       message: '无法连接服务器，请检查网络',
+    });
+  }
+  signal?.throwIfAborted();
+
+  if (options.requireLogoutConfirmation) {
+    const confirmed = await confirmsLogout(res);
+    signal?.throwIfAborted();
+    if (confirmed) return undefined as T;
+    throw new ApiClientError(res.status, {
+      error: 'unexpected_response',
+      message: '服务器返回了意外的响应',
     });
   }
 
@@ -154,6 +189,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     } catch {
       parsed = null;
     }
+    signal?.throwIfAborted();
 
     const errorCode =
       typeof parsed?.error === 'string' && parsed.error
@@ -188,6 +224,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
       reauthHandler
     ) {
       const verified = await requestReauth();
+      signal?.throwIfAborted();
       if (verified) {
         return apiFetch<T>(path, { ...options, skipReauth: true });
       }
@@ -201,12 +238,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     return undefined as T;
   }
 
-  if (options.requireNoContent) {
-    throw new ApiClientError(res.status, {
-      error: 'unexpected_response',
-      message: '服务器返回了意外的响应',
-    });
-  }
-
-  return (await res.json()) as T;
+  const data = (await res.json()) as T;
+  signal?.throwIfAborted();
+  return data;
 }

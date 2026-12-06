@@ -38,9 +38,9 @@ export function safeFromPath(raw: string | null): string {
 export function useSession() {
   return useQuery<SessionInfo | null>({
     queryKey: SESSION_QUERY_KEY,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       try {
-        return await getApi().getSession();
+        return await getApi().getSession({ signal });
       } catch (err) {
         if (isUnauthenticatedError(err)) {
           return null;

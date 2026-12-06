@@ -15,7 +15,7 @@ export function sortDevicesByName(devices: readonly Device[]): Device[] {
 export function useDevices() {
   return useQuery<Device[]>({
     queryKey: DEVICES_QUERY_KEY,
-    queryFn: () => getApi().listDevices(),
+    queryFn: ({ signal }) => getApi().listDevices({ signal }),
     refetchInterval: 10_000,
     refetchIntervalInBackground: false,
   });
@@ -28,7 +28,7 @@ export function useDeviceDetail(
 ) {
   return useQuery<DeviceDetail>({
     queryKey: deviceDetailQueryKey(id ?? ''),
-    queryFn: () => getApi().getDevice(id!),
+    queryFn: ({ signal }) => getApi().getDevice(id!, { signal }),
     enabled: Boolean(id),
     refetchInterval: opts?.refetchInterval ?? false,
     refetchIntervalInBackground: false,

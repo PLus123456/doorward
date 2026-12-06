@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { getApi } from '../api';
 import { cancelPendingReauth, setCsrfToken } from '../api/client';
 import { ErrorState } from '../ui';
-import { isUnauthenticatedError, SESSION_QUERY_KEY } from './session';
+import { SESSION_QUERY_KEY } from './session';
 import { cancelAllPowerPolls } from './usePowerAction';
 import styles from './RequireAuth.module.css';
 
@@ -36,12 +36,10 @@ export function LogoutBoundary({ children, onLoggedOut }: LogoutBoundaryProps) {
 
     try {
       await getApi().logout();
-    } catch (error) {
-      if (!isUnauthenticatedError(error)) {
-        inFlight.current = false;
-        setState('failed');
-        return;
-      }
+    } catch {
+      inFlight.current = false;
+      setState('failed');
+      return;
     }
 
     await queryClient.cancelQueries();

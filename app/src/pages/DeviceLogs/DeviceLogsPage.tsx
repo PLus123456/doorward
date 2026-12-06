@@ -22,6 +22,9 @@ import type { SegTabItem, TableColumn } from '../../ui';
 import styles from './DeviceLogsPage.module.css';
 
 type LogTab = 'events' | 'amt-audit';
+type DeviceLogPage =
+  | { tab: 'events'; records: Page<AmtEvent> }
+  | { tab: 'amt-audit'; records: Page<AmtAuditRecord> };
 
 const PAGE_SIZE = 15;
 
@@ -123,20 +126,15 @@ function DeviceLogsContent({ detail }: { detail: DeviceDetail }) {
   const tab = parseLogTab(searchParams.get('tab'));
   const page = parsePage(searchParams.get('page'));
 
-  const eventsQuery = useQuery<Page<AmtEvent>>({
-    queryKey: ['device-amt-events', detail.id, page, PAGE_SIZE],
-    queryFn: () => getApi().listAmtEvents(detail.id, { page, pageSize: PAGE_SIZE }),
-    enabled: tab === 'events',
+  const { data, isPending, isFetching, error, refetch } = useQuery<DeviceLogPage>({
+    queryKey: [tab === 'events' ? 'device-amt-events' : 'device-amt-audit', detail.id, page, PAGE_SIZE],
+    queryFn: async ({ signal }) => {
+      const query = { page, pageSize: PAGE_SIZE, signal };
+      return tab === 'events'
+        ? { tab, records: await getApi().listAmtEvents(detail.id, query) }
+        : { tab, records: await getApi().listAmtAudit(detail.id, query) };
+    },
   });
-
-  const amtAuditQuery = useQuery<Page<AmtAuditRecord>>({
-    queryKey: ['device-amt-audit', detail.id, page, PAGE_SIZE],
-    queryFn: () => getApi().listAmtAudit(detail.id, { page, pageSize: PAGE_SIZE }),
-    enabled: tab === 'amt-audit',
-  });
-
-  const activeQuery = tab === 'events' ? eventsQuery : amtAuditQuery;
-  const { isPending, isFetching, error, refetch } = activeQuery;
 
   const tabItems: SegTabItem[] = [
     {
@@ -170,60 +168,40 @@ function DeviceLogsContent({ detail }: { detail: DeviceDetail }) {
         <ErrorState message={resolveErrorMessage(error)} onRetry={() => void refetch()} />
       </Panel>
     );
-  } else if (tab === 'events') {
-    const data = eventsQuery.data;
-    if (!data || data.items.length === 0) {
-      body = (
-        <Panel>
-          <EmptyState message="暂无日志" />
-        </Panel>
-      );
-    } else {
-      body = (
-        <>
+  } else if (!data || data.records.items.length === 0) {
+    body = (
+      <Panel>
+        <EmptyState message="暂无日志" />
+      </Panel>
+    );
+  } else {
+    body = (
+      <>
+        {data.tab === 'events' ? (
           <Table
             ariaLabel="事件日志"
             minWidth={760}
             columns={EVENT_COLUMNS}
-            rows={data.items}
+            rows={data.records.items}
             rowKey={(row, index) => `${row.time}-${row.source}-${index}`}
           />
-          <Pager
-            page={page}
-            pageSize={PAGE_SIZE}
-            total={data.total}
-            onPageChange={handlePageChange}
-          />
-        </>
-      );
-    }
-  } else {
-    const data = amtAuditQuery.data;
-    if (!data || data.items.length === 0) {
-      body = (
-        <Panel>
-          <EmptyState message="暂无日志" />
-        </Panel>
-      );
-    } else {
-      body = (
-        <>
+        ) : (
           <Table
             ariaLabel="AMT 审计日志"
             minWidth={860}
             columns={AMT_AUDIT_COLUMNS}
-            rows={data.items}
+            rows={data.records.items}
             rowKey={(row, index) => `${row.time}-${row.event}-${index}`}
           />
-          <Pager
-            page={page}
-            pageSize={PAGE_SIZE}
-            total={data.total}
-            onPageChange={handlePageChange}
-          />
-        </>
-      );
-    }
+        )}
+        <Pager
+          page={page}
+          pageSize={PAGE_SIZE}
+          total={data.records.total}
+          onPageChange={handlePageChange}
+        />
+      </>
+    );
   }
 
   return (

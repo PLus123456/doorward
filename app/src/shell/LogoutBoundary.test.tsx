@@ -89,7 +89,11 @@ it('未确认时移除工作台，网络错误或意外的 200 可重试，204 �
   for (const call of request.mock.calls) {
     expect(call).toEqual([
       '/api/auth/logout',
-      expect.objectContaining({ method: 'POST', headers: { 'X-CSRF-Token': 'mock-csrf' } }),
+      expect.objectContaining({
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'X-CSRF-Token': 'mock-csrf' },
+      }),
     ]);
   }
   expect(getCsrfToken()).toBeNull();
@@ -111,4 +115,50 @@ it('退出返回 401 未登录时直接进入登录页，不走全局会话过�
   expect(onUnauthorized).not.toHaveBeenCalled();
   expect(getCsrfToken()).toBeNull();
   expect(queryClient.getQueryData(SESSION_QUERY_KEY)).toBeNull();
+});
+
+it.each([
+  ['代理 HTML 401', () => new Response('<h1>Authentication required</h1>', {
+    status: 401,
+    headers: { 'Content-Type': 'text/html' },
+  })],
+  ['没有错误码的 JSON 401', () => Response.json({ message: '未通过验证' }, { status: 401 })],
+  ['用纯文本发送错误码的 401', () => new Response('{"error":"unauthenticated"}', {
+    status: 401,
+    headers: { 'Content-Type': 'text/plain' },
+  })],
+  ['重定向后的 204', () => Object.defineProperty(new Response(null, { status: 204 }), 'redirected', {
+    value: true,
+  })],
+] as const)('%s 未确认退出，直接请求返回 204 后才进入登录页', async (_name, proxyResponse) => {
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(proxyResponse())
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', request);
+  const { router } = renderLogout();
+
+  fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('未能确认会话已退出');
+  expect(router.state.location.pathname).toBe('/');
+  expect(getCsrfToken()).toBe('mock-csrf');
+
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  expect(await screen.findByRole('heading', { name: '登录' })).toBeVisible();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('普通 API 继续将代理 HTML 401 识别为未登录', async () => {
+  const onUnauthorized = vi.fn();
+  const request = vi.fn<typeof fetch>().mockResolvedValue(
+    new Response('<h1>Authentication required</h1>', {
+      status: 401,
+      headers: { 'Content-Type': 'text/html' },
+    }),
+  );
+  setAuthHandlers({ onUnauthorized });
+  vi.stubGlobal('fetch', request);
+
+  await expect(realApi.getSession()).rejects.toMatchObject({ status: 401, error: 'unauthenticated' });
+  expect(onUnauthorized).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0]?.[1]?.redirect).toBeUndefined();
 });

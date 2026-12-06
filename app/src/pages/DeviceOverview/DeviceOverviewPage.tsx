@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import type { AuditRecord, DeviceDetail, Page } from '@contract';
@@ -50,6 +50,16 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [testing, setTesting] = useState(false);
   const [refreshingOverview, setRefreshingOverview] = useState(false);
+  const pageReads = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    pageReads.current = controller;
+    return () => {
+      pageReads.current = null;
+      controller.abort();
+    };
+  }, []);
 
   const auditQuery = useQuery<Page<AuditRecord>>({
     queryKey: ['audit', 'recent', detail.id],
@@ -81,15 +91,18 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
   const deviceBasePath = `/devices/${encodeURIComponent(detail.id)}`;
 
   async function handleTestConnection() {
-    if (testing) return;
+    const signal = pageReads.current?.signal;
+    if (!signal || testing) return;
     setTesting(true);
     try {
-      const res = await getApi().testDevice(detail.id);
+      const res = await getApi().testDevice(detail.id, { signal });
+      if (signal.aborted) return;
       toast.show({
         message: res.message,
         tone: res.ok ? 'success' : 'error',
       });
     } catch (err) {
+      if (signal.aborted) return;
       const message = isApiError(err)
         ? err.message
         : err instanceof Error && err.message
@@ -97,18 +110,21 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
           : '连接测试失败，请稍后重试';
       toast.show({ message, tone: 'error' });
     } finally {
-      setTesting(false);
+      if (!signal.aborted) setTesting(false);
     }
   }
 
   async function handleRefreshOverview() {
-    if (refreshingOverview) return;
+    const signal = pageReads.current?.signal;
+    if (!signal || refreshingOverview) return;
     setRefreshingOverview(true);
     try {
-      const fresh = await getApi().getDevice(detail.id, { fresh: true });
+      const fresh = await getApi().getDevice(detail.id, { fresh: true, signal });
+      if (signal.aborted) return;
       queryClient.setQueryData(deviceDetailQueryKey(detail.id), fresh);
       void queryClient.invalidateQueries({ queryKey: DEVICES_QUERY_KEY });
     } catch (err) {
+      if (signal.aborted) return;
       const message = isApiError(err)
         ? err.message
         : err instanceof Error && err.message
@@ -116,7 +132,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
           : '重新获取失败，请稍后重试';
       toast.show({ message, tone: 'error' });
     } finally {
-      setRefreshingOverview(false);
+      if (!signal.aborted) setRefreshingOverview(false);
     }
   }
 

@@ -110,7 +110,7 @@ function DeviceHardwareContent({ detail }: { detail: DeviceDetail }) {
 
   const hardwareQuery = useQuery<Hardware>({
     queryKey: ['hardware', detail.id],
-    queryFn: () => getApi().getHardware(detail.id),
+    queryFn: ({ signal }) => getApi().getHardware(detail.id, { signal }),
     staleTime: Infinity,
   });
 

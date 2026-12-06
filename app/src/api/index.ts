@@ -33,11 +33,20 @@ export interface AuditQuery {
   since?: ISODate;
 }
 
+interface ReadOptions {
+  signal?: AbortSignal;
+}
+
+interface DeviceLogQuery extends ReadOptions {
+  page?: number;
+  pageSize?: number;
+}
+
 export interface Api {
   login(input: { username: string; password: string }): Promise<LoginStep>;
   submitTotp(input: { code: string } | { recoveryCode: string }): Promise<{ next: 'done' }>;
   logout(): Promise<void>;
-  getSession(): Promise<SessionInfo>;
+  getSession(options?: ReadOptions): Promise<SessionInfo>;
   touchSession(): Promise<void>;
   reauth(
     input: { password: string; code: string } | { password: string; recoveryCode: string },
@@ -48,19 +57,16 @@ export interface Api {
   disableTotp(input: { password: string; code: string }): Promise<void>;
   listMySessions(): Promise<LoginSession[]>;
   revokeMySession(id: string): Promise<void>;
-  listDevices(): Promise<Device[]>;
-  getDevice(id: string, opts?: { fresh?: boolean }): Promise<DeviceDetail>;
+  listDevices(options?: ReadOptions): Promise<Device[]>;
+  getDevice(id: string, options?: ReadOptions & { fresh?: boolean }): Promise<DeviceDetail>;
   createDevice(input: DeviceInput): Promise<Device>;
   updateDevice(id: string, input: Partial<DeviceInput>): Promise<Device>;
   deleteDevice(id: string): Promise<void>;
-  testDevice(id: string): Promise<DeviceTestResult>;
+  testDevice(id: string, options?: ReadOptions): Promise<DeviceTestResult>;
   sendPower(id: string, action: PowerAction): Promise<{ accepted: true }>;
-  getHardware(id: string): Promise<Hardware>;
-  listAmtEvents(id: string, query?: { page?: number; pageSize?: number }): Promise<Page<AmtEvent>>;
-  listAmtAudit(
-    id: string,
-    query?: { page?: number; pageSize?: number },
-  ): Promise<Page<AmtAuditRecord>>;
+  getHardware(id: string, options?: ReadOptions): Promise<Hardware>;
+  listAmtEvents(id: string, query?: DeviceLogQuery): Promise<Page<AmtEvent>>;
+  listAmtAudit(id: string, query?: DeviceLogQuery): Promise<Page<AmtAuditRecord>>;
   listAudit(query?: AuditQuery): Promise<Page<AuditRecord>>;
   auditExportUrl(query?: Omit<AuditQuery, 'page' | 'pageSize'>): string;
   listActiveSessions(): Promise<ActiveSession[]>;
@@ -115,15 +121,14 @@ export const realApi: Api = {
   async logout() {
     await apiFetch<void>('/api/auth/logout', {
       method: 'POST',
-      skipAuthRedirect: true,
-      skipReauth: true,
-      requireNoContent: true,
+      requireLogoutConfirmation: true,
     });
     setCsrfToken(null);
   },
 
-  async getSession() {
-    const res = await apiFetch<SessionInfo>('/api/session');
+  async getSession(options) {
+    const res = await apiFetch<SessionInfo>('/api/session', options);
+    options?.signal?.throwIfAborted();
     setCsrfToken(res.csrfToken);
     return res;
   },
@@ -180,13 +185,13 @@ export const realApi: Api = {
     });
   },
 
-  listDevices() {
-    return apiFetch<Device[]>('/api/devices');
+  listDevices(options) {
+    return apiFetch<Device[]>('/api/devices', options);
   },
 
   getDevice(id, opts) {
     const qs = opts?.fresh ? '?fresh=1' : '';
-    return apiFetch<DeviceDetail>(`/api/devices/${encodeURIComponent(id)}${qs}`);
+    return apiFetch<DeviceDetail>(`/api/devices/${encodeURIComponent(id)}${qs}`, { signal: opts?.signal });
   },
 
   createDevice(input) {
@@ -209,9 +214,10 @@ export const realApi: Api = {
     });
   },
 
-  testDevice(id) {
+  testDevice(id, options) {
     return apiFetch<DeviceTestResult>(`/api/devices/${encodeURIComponent(id)}/test`, {
       method: 'POST',
+      signal: options?.signal,
     });
   },
 
@@ -222,18 +228,18 @@ export const realApi: Api = {
     });
   },
 
-  getHardware(id) {
-    return apiFetch<Hardware>(`/api/devices/${encodeURIComponent(id)}/hardware`);
+  getHardware(id, options) {
+    return apiFetch<Hardware>(`/api/devices/${encodeURIComponent(id)}/hardware`, options);
   },
 
   listAmtEvents(id, query) {
     const qs = buildQuery({ page: query?.page, pageSize: query?.pageSize });
-    return apiFetch<Page<AmtEvent>>(`/api/devices/${encodeURIComponent(id)}/events${qs}`);
+    return apiFetch<Page<AmtEvent>>(`/api/devices/${encodeURIComponent(id)}/events${qs}`, { signal: query?.signal });
   },
 
   listAmtAudit(id, query) {
     const qs = buildQuery({ page: query?.page, pageSize: query?.pageSize });
-    return apiFetch<Page<AmtAuditRecord>>(`/api/devices/${encodeURIComponent(id)}/amt-audit${qs}`);
+    return apiFetch<Page<AmtAuditRecord>>(`/api/devices/${encodeURIComponent(id)}/amt-audit${qs}`, { signal: query?.signal });
   },
 
   listAudit(query) {
