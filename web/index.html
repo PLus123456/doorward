@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- amt-console：高级面板在生成 HTML 时对设备文本和属性进行转义。 -->
 <!-- ###BEGIN###{EventSubscriptions} -->
 <!-- ###END###{EventSubscriptions} -->
 <!-- ###BEGIN###{Desktop-Settings} -->
@@ -5718,7 +5719,7 @@
             } else if (gs['DDNSUpdateByDHCPServerEnabled'] == true) {
                 ddns = "Update by DHCP server";
             }
-            x += TableEntry("Dynamic DNS", addLinkConditional(ddns, 'showEditDnsDlg()', xxAccountAdminName));
+            x += TableEntry("Dynamic DNS", addLinkConditional(EscapeHtml(ddns), 'showEditDnsDlg()', xxAccountAdminName));
             x += TableEnd();
 
             for (var y in amtsysstate['AMT_EthernetPortSettings'].responses) {
@@ -5753,7 +5754,7 @@
                     if (linkPolicyStr.length == 0) { linkPolicyStr.push(''); }
                     x += TableEntry("Link policy", addLinkConditional((linkPolicyStr.length == 0) ? "Not available" : "Available in: " + linkPolicyStr.join(', '), 'showLinkPolicyDlg(' + y + ')', xxAccountAdminName));
                 }
-                if (z['MACAddress'] != '00-00-00-00-00-00') { x += TableEntry("MAC address", z['MACAddress']); }
+                if (z['MACAddress'] != '00-00-00-00-00-00') { x += TableEntry("MAC address", EscapeHtml(z['MACAddress'])); }
 
                 // ###BEGIN###{Wireless}
                 if ((amtwirelessif == y) && xxWireless && xxWireless['CIM_WiFiPortCapabilities'].response) {
@@ -5769,7 +5770,7 @@
 
                     // Current radio state
                     s = xxWireless['CIM_WiFiEndpoint'].response['LANID'];
-                    x += TableEntry("Radio State", xxRadioState[xxWireless['CIM_WiFiEndpoint'].response['EnabledState']] + ", SSID: " + (s ? s : ('<i>' + "None" + '</i>')));
+                    x += TableEntry("Radio State", xxRadioState[xxWireless['CIM_WiFiEndpoint'].response['EnabledState']] + ", SSID: " + (s ? EscapeHtml(s) : ('<i>' + "None" + '</i>')));
 
                     // Current local profile synchronization
                     if (xxWireless['AMT_WiFiPortConfigurationService'] && xxWireless['AMT_WiFiPortConfigurationService'].response && (typeof xxWireless['AMT_WiFiPortConfigurationService'].response['localProfileSynchronizationEnabled'] == 'number')) {
@@ -5800,13 +5801,13 @@
                 }
 
                 // Display IPv4 current settings
-                x += TableEntry("IPv4 address", isIpAddress(z['IPAddress'],"None"));
-                if (isIpAddress(z['DefaultGateway'])) { x += TableEntry("IPv4 gateway / Mask", z['DefaultGateway'] + ' / ' + isIpAddress(z['SubnetMask'],"None")); }
+                x += TableEntry("IPv4 address", EscapeHtml(isIpAddress(z['IPAddress'], "None")));
+                if (isIpAddress(z['DefaultGateway'])) { x += TableEntry("IPv4 gateway / Mask", EscapeHtml(z['DefaultGateway'] + ' / ' + isIpAddress(z['SubnetMask'], "None"))); }
                 
                 var dns = z['PrimaryDNS'];
                 if (isIpAddress(dns)) {
                     if (z['SecondaryDNS']) dns += ' / ' + z['SecondaryDNS'];
-                    x += TableEntry("IPv4 domain name server", dns);
+                    x += TableEntry("IPv4 domain name server", EscapeHtml(dns));
                 }
 
                 if ((amtversion > 5) && (amtsysstate['IPS_IPv6PortSettings'].status == 200)) {
@@ -5829,18 +5830,18 @@
                     x += TableEntry("IPv6 state", addLinkConditional(ipv6state, 'showIPv6StateDlg(' + y + ',' + ipv6 + ')', xxAccountAdminName));
                     if (ipv6 == true) {
                         if (zz['CurrentAddressInfo'] && zz['CurrentAddressInfo'].length > 0) {
-                            zz['CurrentAddressInfo'] = MakeToArray(zz['CurrentAddressInfo']); // Because our WSMAN stack does not know if this is a array, we need to make it an array if it contains 1 element.
-                            ipv6addr = '';
-                            for (var i = 0; i < zz['CurrentAddressInfo'].length; i++) { if (ipv6addr.length > 0) ipv6addr += ", "; ipv6addr += zz['CurrentAddressInfo'][i].split(',')[0]; }
-                            x += TableEntry("IPv6 address", addLink(ipv6addr, 'showIPv6AddrDlg(' + y + ',\"' + zz['CurrentAddressInfo'] + '\")'));
+                            var addresses = MakeToArray(zz['CurrentAddressInfo']);
+                            var ipv6addr = addresses.map(function (address) { return address.split(',')[0]; }).join(', ');
+                            var addressArgument = EscapeHtml(JSON.stringify(addresses.join(',')));
+                            x += TableEntry("IPv6 address", addLink(EscapeHtml(ipv6addr), 'showIPv6AddrDlg(' + y + ',' + addressArgument + ')'));
                         } else {
                             x += TableEntry("IPv6 address", "None");
                         }
-                        if (isIpAddress(zz['CurrentDefaultRouter'])) { x += TableEntry("IPv6 default router", zz['CurrentDefaultRouter']); }
+                        if (isIpAddress(zz['CurrentDefaultRouter'])) { x += TableEntry("IPv6 default router", EscapeHtml(zz['CurrentDefaultRouter'])); }
                         if (isIpAddress(zz['CurrentPrimaryDNS'])) {
                             var dns = zz['CurrentPrimaryDNS'];
                             if (isIpAddress(zz['CurrentSecondaryDNS'])) dns += ' / ' + zz['CurrentSecondaryDNS'];
-                            x += TableEntry("IPv6 domain name server", dns);
+                            x += TableEntry("IPv6 domain name server", EscapeHtml(dns));
                         }
                     }
                 }
@@ -5911,8 +5912,8 @@
         function showAuthCsme() {
             if (xxdialogMode) return;
             var x = '<div style=margin-top:8px>' + "Intel&reg; AMT supports authentic CSME feature, however MeshCommander cannot verify the authenticity yet." + '</div><hr style=margin-top:8px;margin-bottom:8px;height:2px;border-width:0;color:gray;background-color:gray />';
-            x += addHtmlValue("FW Version", amtstack.amtauth.FWVersion);
-            x += addHtmlValue("FQDN", amtstack.amtauth.FQDN ? amtstack.amtauth.FQDN : ('<i>' + "None" + '</i>'));
+            x += addTextValue("FW Version", amtstack.amtauth.FWVersion);
+            x += addHtmlValue("FQDN", amtstack.amtauth.FQDN ? EscapeHtml(amtstack.amtauth.FQDN) : ('<i>' + "None" + '</i>'));
             x += '<hr style=margin-top:8px;margin-bottom:8px;height:2px;border-width:0;color:gray;background-color:gray /><div style=max-height:200px;overflow-y:auto><table>';
             for (var i in amtstack.amtauth.Certificates) {
                 var cert = amtstack.amtauth.Certificates[i];
@@ -6183,9 +6184,10 @@
             if (responses) subscriptionsListeners = responses;
             var c= 0, x = TableStart2() + '<tr><td class=r1 style=padding-left:15px><br>' + "Manage event subscribers." + '<br><br>';
             for (var i in subscriptionsListeners['CIM_ListenerDestination']['responses']) {
-                var f = subscriptionsListeners['CIM_FilterCollectionSubscription']['responses'][i]['Filter']['ReferenceParameters']['SelectorSet']['Selector']['Value'].replace('(r)', '&reg;');
+                var f = EscapeHtml(subscriptionsListeners['CIM_FilterCollectionSubscription']['responses'][i]['Filter']['ReferenceParameters']['SelectorSet']['Selector']['Value'].replace('(r)', '®'));
                 var r = subscriptionsListeners['CIM_ListenerDestination']['responses'][i];
-                x += '<div class=itemBar onclick="showSubscriptionDetails(' + i + ')"><div style=float:right></div><div style=padding-top:3px;overflow-x:hidden title="' + f + ' - ' + r['Destination'] + '"><b>' + f + '</b> - ' + r['Destination'] + '</div><div style=padding-top:3px></div></div>';
+                var destination = EscapeHtml(r['Destination']);
+                x += '<div class=itemBar onclick="showSubscriptionDetails(' + i + ')"><div style=float:right></div><div style=padding-top:3px;overflow-x:hidden title="' + f + ' - ' + destination + '"><b>' + f + '</b> - ' + destination + '</div><div style=padding-top:3px></div></div>';
                 c++;
             }
             if (c == 0) x += ('<div style=padding-left:15px><br><i>' + "No subscriptions found." + '</i></div><br>');
@@ -6198,11 +6200,11 @@
         var subscriptionDeliveryModes = { 2:"Push", 3:"Push with ACK", 4:"Events", 5:"Pull" };
         function showSubscriptionDetails(h) {
             if (xxdialogMode) return;
-            var f = subscriptionsListeners['CIM_FilterCollectionSubscription']['responses'][h]['Filter']['ReferenceParameters']['SelectorSet']['Selector']['Value'].replace('(r)', '&reg;');
+            var f = subscriptionsListeners['CIM_FilterCollectionSubscription']['responses'][h]['Filter']['ReferenceParameters']['SelectorSet']['Selector']['Value'].replace('(r)', '®');
             var r = subscriptionsListeners['CIM_ListenerDestination']['responses'][h];
             var x = '<div style=text-align:left>';
-            x += addHtmlValue("Destination", r['Destination']);
-            x += addHtmlValue("Filter", f);
+            x += addTextValue("Destination", r['Destination']);
+            x += addTextValue("Filter", f);
             x += addHtmlValue("Delivery Mode", subscriptionDeliveryModes[r['DeliveryMode']]);
             x += '</div>';
             setDialogMode(11, "Subscription " + (h + 1), xxAccountAdminName?5:1, deleteSubscriptionButton, x, h);
@@ -6220,7 +6222,7 @@
             var x = '';
             x += '<div style=height:26px;margin-top:4px><select id=subtype style=float:right;width:260px><option value=Push>' + "Push" + '</option><option value=PushWithAck>' + "Push with ACK" + '</option></select><div style=padding-top:4px>' + "Type" + '</div></div>';
             x += '<div style=height:26px;margin-top:4px><select id=subfilter style=float:right;width:260px>';
-            for (var i in subscriptionsFilters) { x += '<option value="' + subscriptionsFilters[i]['InstanceID'] + '">' + subscriptionsFilters[i]['CollectionName'].substring(13) + '</option>'; }
+            for (var i in subscriptionsFilters) { x += '<option value="' + EscapeHtml(subscriptionsFilters[i]['InstanceID']) + '">' + EscapeHtml(subscriptionsFilters[i]['CollectionName'].substring(13)) + '</option>'; }
             x += '</select><div style=padding-top:4px>' + "Filter" + '</div></div>';
             x += '<div style=height:26px;margin-top:4px><input id=suburl style=float:right;width:260px maxlength=253 onkeyup=newSubscriptionUpdate() value="http://"><div style=padding-top:4px>' + "URL" + '</div></div>';
             x += '<div style=height:26px;margin-top:4px><select id=subauth style=float:right;width:260px onchange=newSubscriptionUpdate()><option value=0>' + "None" + '</option><option value=1>' + "Digest" + '</option></select><div style=padding-top:4px>' + "Authentication" + '</div></div>';
@@ -6438,8 +6440,8 @@
 
             // General settings
             var x = TableStart();
-            x += TableEntry("Remote TLS security", addLinkConditional(getTlsSecurityState(remoteNdx), 'showSetTlsSecurityDlg()', xxAccountAdminName));
-            x += TableEntry("Local TLS security", addLinkConditional(getTlsSecurityState(localNdx), 'showSetTlsSecurityDlg()', xxAccountAdminName));
+            x += TableEntry("Remote TLS security", addLinkConditional(EscapeHtml(getTlsSecurityState(remoteNdx)), 'showSetTlsSecurityDlg()', xxAccountAdminName));
+            x += TableEntry("Local TLS security", addLinkConditional(EscapeHtml(getTlsSecurityState(localNdx)), 'showSetTlsSecurityDlg()', xxAccountAdminName));
             x += TableEnd();
             x += '<br>' + TableStart2() + '<tr><td class=r1 style=padding-left:15px><br>' + "Manage Intel&reg; AMT certificates for this computer." + '<br><br>';
             if (xxCertificates.length == 0 && xxCertPrivateKeys.length == 0) {
@@ -6499,10 +6501,10 @@
             */
 
             x += '<br><div style="border-bottom:1px solid gray"><i>' + "Certificate Subject" + '</i></div><br>';
-            for (var i in c.XSubject) { if (c.XSubject[i]) { x += addHtmlValue(xxCertSubjectNames[i] ? xxCertSubjectNames[i] : i, EscapeHtml(c.XSubject[i])); } }
+            for (var i in c.XSubject) { if (c.XSubject[i]) { x += addTextValue(xxCertSubjectNames[i] ? xxCertSubjectNames[i] : i, c.XSubject[i]); } }
             // x += addHtmlValueNoTitle("Fingerprint", c.fingerprint.substring(0,29) + '<br />' + c.fingerprint.substring(30)); // TODO: Parse the certificate using Forge and get the fingerprint
             x += '<br><div style="border-bottom:1px solid gray"><i>' + "Issuer Certificate" + '</i></div><br>';
-            for (var i in c.XIssuer) { if (c.XIssuer[i]) { x += addHtmlValue(xxCertSubjectNames[i] ? xxCertSubjectNames[i] : i, EscapeHtml(c.XIssuer[i])); } }
+            for (var i in c.XIssuer) { if (c.XIssuer[i]) { x += addTextValue(xxCertSubjectNames[i] ? xxCertSubjectNames[i] : i, c.XIssuer[i]); } }
             setDialogMode(11, "Certificate - " + EscapeHtml(c.XSubject['CN']), 5, function (b) {
                 if (b == 2) {
                     // If there is a private key, delete it.
@@ -6842,7 +6844,7 @@
             if (xxdialogMode) return;
             var x = '';
             x += '<div style=height:26px;margin-top:4px><select onchange=showSetTlsSecurityDlgUpdate() id=tlscert style=float:right;width:260px><option value=-1>' + "No Certificate, TLS Disabled" + '</option>';
-            for (var i in xxCertificates) { if (xxCertificates[i].TrustedRootCertficate == false && xxCertificates[i].XPrivateKey) { x += '<option value=' + i + '>' + xxCertificates[i].XSubject['CN'] + '</option>'; } }
+            for (var i in xxCertificates) { if (xxCertificates[i].TrustedRootCertficate == false && xxCertificates[i].XPrivateKey) { x += '<option value=' + i + '>' + EscapeHtml(xxCertificates[i].XSubject['CN']) + '</option>'; } }
             x += '</select><div style=padding-top:4px>' + "Certificate" + '</div></div>';
 
             x += '<div style=height:26px;margin-top:4px><select id=tlsremote style=float:right;width:260px onchange=showSetTlsSecurityDlgUpdate()><option value=0>Server-auth TLS only</option><option value=1>Server-auth, non-TLS allowed</option>';
@@ -7025,8 +7027,8 @@
 
             // Global Agent Presense Values
             x += TableStart();
-            x += TableEntry("Maximum Watchdogs", xxWatchdog['AMT_AgentPresenceCapabilities'].response['MaxTotalAgents'] + " watchdogs");
-            x += TableEntry("Maximum Total Actions", xxWatchdog['AMT_AgentPresenceCapabilities'].response['MaxTotalActions'] + " actions");
+            x += TableEntry("Maximum Watchdogs", EscapeHtml(xxWatchdog['AMT_AgentPresenceCapabilities'].response['MaxTotalAgents'] + " watchdogs"));
+            x += TableEntry("Maximum Total Actions", EscapeHtml(xxWatchdog['AMT_AgentPresenceCapabilities'].response['MaxTotalActions'] + " actions"));
             // x += TableEntry("Maximum EAC Watchdogs", xxWatchdog['AMT_AgentPresenceCapabilities'].response['MaxEacAgents'] + " watchdogs");
             x += TableEnd() + '<br>';
 
@@ -7080,8 +7082,8 @@
             x += addHtmlValue("Monitored Entity", watchdogMonitoredEntity[w['MonitoredEntity']]);
             x += addHtmlValue("Current State", amtstack.WatchdogCurrentStates[w['CurrentState']]);
             x += addHtmlValue("Enabled State", watchdogEnabledStates[w['EnabledState']]);
-            x += addHtmlValue("Startup Interval", w['StartupInterval'] + " second(s)");
-            x += addHtmlValue("Timeout Interval", w['TimeoutInterval'] + " second(s)");
+            x += addTextValue("Startup Interval", w['StartupInterval'] + " second(s)");
+            x += addTextValue("Timeout Interval", w['TimeoutInterval'] + " second(s)");
 
             setDialogMode(11, format("Watchdog {0}", guidToStr(rstr2hex(atob(w['DeviceID'])))), 5, showWatchdogDetailsOk, x, w);
         }
@@ -7250,7 +7252,7 @@
             // Global System Defense settings
             x += TableStart();
             var policyname = ('<i>' + "None" + '</i>');
-            if (xxSystemDefenceLinkedPolicy[0]) { policyname = xxSystemDefenceLinkedPolicy[0]['PolicyName']; }
+            if (xxSystemDefenceLinkedPolicy[0]) { policyname = EscapeHtml(xxSystemDefenceLinkedPolicy[0]['PolicyName']); }
             x += TableEntry("Default Wired Policy", addLink(policyname, 'changeDefaultPolicy(0)'));
             /*
             policyname = ('<i>' + "None" + '</i>');
@@ -7265,7 +7267,7 @@
                     var c = f[j];
                     if (c == 1) c += " packet"; else c += " packets";
                     var jn = ((i==0)?"Wired ":"Wireless ") + j;
-                    x += TableEntry(jn, c);
+                    x += TableEntry(EscapeHtml(jn), EscapeHtml(c));
                 }
             }
             x += TableEnd();
@@ -7299,7 +7301,7 @@
                     desc += ', ' + xxSystemDefenceFilterDesc[filter['FilterProfile']];
                     if (filter['FilterProfile'] == 2) { desc += " at " + filter['FilterProfileData'] + " packet / sec"; }
                     if (filter['ActionEventOnMatch'] == true) desc += ", Event on match";
-                    x += '<div class=itemBar onclick=showFilterDetails(0,' + i + ')><div style=padding-top:3px><b>' + (filter['FilterDirection'] == 0 ? '&#8592; ' : '&#8594; ') + EscapeHtml(filter['Name']) + '</b>, ' + desc + '</div></div>';
+                    x += '<div class=itemBar onclick=showFilterDetails(0,' + i + ')><div style=padding-top:3px><b>' + (filter['FilterDirection'] == 0 ? '&#8592; ' : '&#8594; ') + EscapeHtml(filter['Name']) + '</b>, ' + EscapeHtml(desc) + '</div></div>';
                 }
                 for (var i in xxSystemDefense['AMT_IPHeadersFilter'].responses) {
                     var filter = xxSystemDefense['AMT_IPHeadersFilter'].responses[i];
@@ -7311,7 +7313,7 @@
                     var filtercount = 0;
                     for (var j in xxSystemDefenceFilters) { if (filter[j]) filtercount++; }
                     if (filtercount > 0) desc += ', ' + filtercount + ' filter' + (filtercount>1?'s':'');
-                    x += '<div class=itemBar onclick=showFilterDetails(1,' + i + ')><div style=padding-top:3px><b>' + (filter['FilterDirection'] == 0 ? '&#8592; ' : '&#8594; ') + EscapeHtml(filter['Name']) + '</b>, ' + desc + '</div></div>';
+                    x += '<div class=itemBar onclick=showFilterDetails(1,' + i + ')><div style=padding-top:3px><b>' + (filter['FilterDirection'] == 0 ? '&#8592; ' : '&#8594; ') + EscapeHtml(filter['Name']) + '</b>, ' + EscapeHtml(desc) + '</div></div>';
                 }
             }
             x += '<br><td class=r1>' + TableEnd(AddRefreshButton('PullSystemDefense()') + /*AddButton("Update Stats", 'UpdateDefenseStats()') +*/ AddButton("Add Filter...", 'AddDefenseFilter()') + AddButton("Add Policy...", 'AddDefensePolicy()'));
@@ -7376,7 +7378,11 @@
             if (xxdialogMode) return;
             var x = '';
             x += '<div style=height:26px;margin-top:4px><select id=policySelection style=float:right;width:266px><option value=-1>' + "None";
-            for (var i in xxSystemDefense['AMT_SystemDefensePolicy'].responses) { x += '<option value=' + i + ((xxSystemDefenceLinkedPolicy[network] && xxSystemDefense['AMT_SystemDefensePolicy'].responses[i]['InstanceID'] == xxSystemDefenceLinkedPolicy[network]['InstanceID']) ? ' selected' : '') + '>' + xxSystemDefense['AMT_SystemDefensePolicy'].responses[i]['PolicyName']; }
+            for (var i in xxSystemDefense['AMT_SystemDefensePolicy'].responses) {
+                var policy = xxSystemDefense['AMT_SystemDefensePolicy'].responses[i];
+                var selected = xxSystemDefenceLinkedPolicy[network] && policy['InstanceID'] == xxSystemDefenceLinkedPolicy[network]['InstanceID'];
+                x += '<option value=' + i + (selected ? ' selected' : '') + '>' + EscapeHtml(policy['PolicyName']);
+            }
             x += '</select><div style=padding-top:4px>' + "Default Policy" + '</div></div>';
             setDialogMode(11, "Default System Defense Policy", 3, changeDefaultPolicyOk, x, network);
         }
@@ -7494,7 +7500,7 @@
             var x = '';
             x += addHtmlValue("Name", EscapeHtml(filter['Name']));
             x += addHtmlValue("Type", type);
-            x += addHtmlValue("Matching Traffic", desc);
+            x += addTextValue("Matching Traffic", desc);
             x += addHtmlValue("Direction", filter['FilterDirection'] == 0 ? 'Outbound / Transmit' : 'Inbound / Receive');
             if (t == 1) {
                 for (var j in xxSystemDefenceFilters) {
@@ -7502,12 +7508,12 @@
                         var n = j, v = filter[j], t = xxSystemDefenceFilters[j];
                         if (t == 2 && v.length == 4) { v = hex2rstr(v); v = v.charCodeAt(0) + '.' + v.charCodeAt(1) + '.' + v.charCodeAt(2) + '.' + v.charCodeAt(3); }
                         if (n.startsWith('Hdr')) n = n.substring(3);
-                        x += addHtmlValue("Filter " + n, v);
+                        x += addTextValue("Filter " + n, v);
                     }
                 }
             }
             x += addHtmlValue("Event on match", (filter['ActionEventOnMatch'] == true) ? 'Yes' : 'No');
-            setDialogMode(11, "Ethernet Filter #" + filter['InstanceID'], 5, showFilterDetailsOk, x, [tn, filter]);
+            setDialogMode(11, "Ethernet Filter #" + EscapeHtml(filter['InstanceID']), 5, showFilterDetailsOk, x, [tn, filter]);
         }
 
         function showFilterDetailsOk(b, tag) {
@@ -7534,11 +7540,11 @@
                 x += '<div style=height:26px;margin-top:4px><div style=float:right><select id=xfilter style=width:186px>';
                 for (var i in xxSystemDefense['AMT_Hdr8021Filter'].responses) {
                     var filter = xxSystemDefense['AMT_Hdr8021Filter'].responses[i];
-                    x += '<option value=' + filter['InstanceID'] + '>' + filter['Name'];
+                    x += '<option value="' + EscapeHtml(filter['InstanceID']) + '">' + EscapeHtml(filter['Name']);
                 }
                 for (var i in xxSystemDefense['AMT_IPHeadersFilter'].responses) {
                     var filter = xxSystemDefense['AMT_IPHeadersFilter'].responses[i];
-                    x += '<option value=' + filter['InstanceID'] + '>' + filter['Name'];
+                    x += '<option value="' + EscapeHtml(filter['InstanceID']) + '">' + EscapeHtml(filter['Name']);
                 }
                 x += '</select><input id=addFilterButton type=button value=Add style=width:80px onclick=addFilterButton()></div><div style=padding-top:4px>' + "Add Filter" + '</div></div>';
             }
@@ -7565,7 +7571,8 @@
             } else {
                 var x = '';
                 for (var i in xxAddDefensePolicyFilters) {
-                    x += '<div class=itemBar style=margin-right:0><div style=float:right>' + AddButton2("Remove", 'removeFilterButton(' + i + ')') + '</div><div style=padding-top:3px;max-width:260px;overflow:hidden><b>' + GetFilterById(xxAddDefensePolicyFilters[i])['Name'] + '</b></div></div>';
+                    var filterName = EscapeHtml(GetFilterById(xxAddDefensePolicyFilters[i])['Name']);
+                    x += '<div class=itemBar style=margin-right:0><div style=float:right>' + AddButton2("Remove", 'removeFilterButton(' + i + ')') + '</div><div style=padding-top:3px;max-width:260px;overflow:hidden><b>' + filterName + '</b></div></div>';
                 }
                 QH('policyFilters', x);
             }
@@ -7602,7 +7609,7 @@
             var policy = xxSystemDefense['AMT_SystemDefensePolicy'].responses[i];
             var x = '';
             x += addHtmlValue("Name", EscapeHtml(policy['PolicyName']));
-            if (policy['PolicyPrecedence'] != 0) x += addHtmlValue("Precedence", policy['PolicyPrecedence']);
+            if (policy['PolicyPrecedence'] != 0) x += addTextValue("Precedence", policy['PolicyPrecedence']);
 
             var action = (policy['TxDefaultDrop'] == true) ? "Drop" : "Allow";
             if (policy['TxDefaultCount'] == true) action += ", Count";
@@ -7614,7 +7621,7 @@
             if (policy['RxDefaultMatchEvent'] == true) action += ', Event';
             x += addHtmlValue("Default RX Action", action);
 
-            if (policy['FilterCreationHandles']) { for (var i in policy['FilterCreationHandles']) { x += addHtmlValue("Filter #" + (+i + 1), GetFilterById(policy['FilterCreationHandles'][i])['Name']); } }
+            if (policy['FilterCreationHandles']) { for (var i in policy['FilterCreationHandles']) { x += addTextValue("Filter #" + (+i + 1), GetFilterById(policy['FilterCreationHandles'][i])['Name']); } }
 
             setDialogMode(11, format("Policy #", policy['InstanceID'].substring(20)), 5, showPolicyDetailsOk, x, policy);
         }
@@ -7748,7 +7755,7 @@
             x += addHtmlValue("SSID", EscapeHtml(sc['SSID']));
             x += addHtmlValue("Authentication", xxWifiAuthenticationMethod[sc['AuthenticationMethod']]);
             x += addHtmlValue("Encryption", xxWifiEncryptionMethod[sc['EncryptionMethod']]);
-            x += addHtmlValue("Priority", sc['Priority']);
+            x += addTextValue("Priority", sc['Priority']);
             // ###BEGIN###{NetAuth}
             var netAuthProfile = null, netAuthProtocols = ['EAP-TLS', 'EAP-TTLS/MSCHAPv2', 'PEAPv0/EAP-MSCHAPv2', 'PEAPv1/EAP-GTC', 'EAP-FAST/MSCHAPv2', 'EAP-FAST/GTC', 'EAP-MD5', 'EAP-PSK', 'EAP-SIM', 'EAP-AKA', 'EAP-FAST/TLS'];
             if (xxWireless['CIM_IEEE8021xSettings'].responses) {
@@ -7770,7 +7777,7 @@
         function wifiRemoveButton(h) {
             if (xxdialogMode) return;
             var sc = xxWireless['CIM_WiFiEndpointSettings'].responses[h];
-            QH('id_dialogMessage', format("Remove wireless profile \"{0}\"?", sc['ElementName']));
+            Q('id_dialogMessage').textContent = format('Remove wireless profile "{0}"?', sc['ElementName']);
             setDialogMode(1, "Wireless Profile", 3, function () { removeWifiButtonEx(h) });
         }
 
@@ -8156,7 +8163,7 @@
             // Now find the name of the power schema in the AMT_SystemPowerScheme table
             for (var j = 0; j < AmtSystemPowerSchemes.length; j++) {
                 var selected = ((AmtSystemPowerSchemes[j]['SchemeGUID'] == currentguid)?' checked':'');
-                s += '<input type=radio name=powerpolicy value=\"' + AmtSystemPowerSchemes[j]['InstanceID'] + '\" ' + selected + '>' + AmtSystemPowerSchemes[j]['Description'] + '<br>';
+                s += '<input type=radio name=powerpolicy value="' + EscapeHtml(AmtSystemPowerSchemes[j]['InstanceID']) + '" ' + selected + '>' + EscapeHtml(AmtSystemPowerSchemes[j]['Description']) + '<br>';
             }
 
             setDialogMode(11, "Intel&reg; AMT Power Policy", 3, showPowerPolicyDlgOk, s);
@@ -8250,12 +8257,14 @@
                         if (r['Realms'].indexOf(3) >= 0) { rb += "Administrator"; } else { if (rc == 1) { rb += "1 realm"; } else { rb += rc + " realms"; } }
                     } else {
                         rb += "Administrator";
-                        r['Handle'] = -1;
                     }
-                    x += '<div class=itemBar onclick=showUserDetails(' + r['Handle'] + ')><div style=float:right>';
-                    if (state > 0 && xxAccountAdminName) x += ' ' + AddButton2((state == 1?'Disable':'Enable'), 'changeAccountStateButton(event,' + r['Handle'] + ',' + state + ')');
-                    if (!hidden && xxAccountAdminName) x += ' ' + AddButton2("Edit...", 'changeAccountButton(event,' + r['Handle'] + ')');
-                    x += '</div><div style=padding-top:3px;width:330px;float:left;overflow-x:hidden title="' + name + '"><b>' + name + '</b></div><div style=padding-top:3px>' + rb + '</div></div>';
+                    var handle = r['AccessPermission'] == 999 ? -1 : r['Handle'];
+                    if (!Number.isSafeInteger(handle)) continue;
+                    var label = EscapeHtml(name);
+                    x += '<div class=itemBar onclick=showUserDetails(' + handle + ')><div style=float:right>';
+                    if (state > 0 && xxAccountAdminName) x += ' ' + AddButton2((state == 1?'Disable':'Enable'), 'changeAccountStateButton(event,' + handle + ',' + state + ')');
+                    if (!hidden && xxAccountAdminName) x += ' ' + AddButton2("Edit...", 'changeAccountButton(event,' + handle + ')');
+                    x += '</div><div style=padding-top:3px;width:330px;float:left;overflow-x:hidden title="' + label + '"><b>' + label + '</b></div><div style=padding-top:3px>' + rb + '</div></div>';
                 }
             }
             var y = '<div style=float:right;margin-right:8px><a title="' + "Toggle hidden accounts" + '" style=color:gray;cursor:pointer onclick=toggleAccountButton()>' + (showHiddenAccounts?'&#x25B2;':'&#x25BC;') + '</a></div><div>&nbsp;' + AddRefreshButton('xxAccountFetch=999;PullUserInfo()');
@@ -8338,7 +8347,7 @@
             var a = xxAccountRealmInfo[h], x = '<div style=text-align:left>';
             var i, n = a['DigestUsername'];
             if (!n) n = GetSidString(atob(a['KerberosUserSid']));
-            x += addHtmlValue("Name", n);
+            x += addTextValue("Name", n);
             if (xxAccountEnabledInfo[h]) { x += addHtmlValue("State", ((xxAccountEnabledInfo[h]['Enabled'] == true)?"Enabled":"Disabled")); }
             if (n == xxAccountAdminName) {
                 x += addHtmlValue("Permission", "Administrator");
@@ -8360,7 +8369,7 @@
                 x += addHtmlValue("Realms", '') + '<b>' + y + '</b>';
             }
             x += '</div>';
-            messagebox("Account " + n, x);
+            messagebox("Account " + EscapeHtml(n), x);
         }
 
         //
@@ -8382,7 +8391,7 @@
             var h = '';
             for (var r in responses) {
                 var response = responses[r];
-                h += '<h2>' + r + '</h2><div style=margin-left:20px>';
+                h += '<h2>' + EscapeHtml(r) + '</h2><div style=margin-left:20px>';
                 if (response.status == 200) { if (response.responses.length == 0) { h += ('<br>' + "(Empty)"); } else { h += ObjectToString(response.responses).replace(/Intel\(r\)/g, 'Intel&reg'); } } else { h += '<br><div style=color:red>' + "Error #" + response.status + '</div>'; }
                 h += '</div><br>';
             }
@@ -9921,13 +9930,13 @@
             x += TableEntry("Environment detection", addLink(e, 'editEnvironmentDetection()'));
             x += TableEntry("User initiation options", addLinkConditional(xxUserInitiatedEnabledState[xxUserInitiatedCira['EnabledState']], 'editUserInitiatedCira()', xxAccountAdminName));
             var y = ('<i>' + "None" + '</i>');
-            if (xxPolicies['User'].length > 0) { y = ''; for (var i in xxPolicies['User']) { if (y.length > 0) y += ', '; y += xxPolicies['User'][i]['AccessInfo']; if (xxPolicies['User'][i].MpsType == 1) { y += ' (CILA)'; } } }
+            if (xxPolicies['User'].length > 0) { y = ''; for (var i in xxPolicies['User']) { if (y.length > 0) y += ', '; y += EscapeHtml(xxPolicies['User'][i]['AccessInfo']); if (xxPolicies['User'][i].MpsType == 1) { y += ' (CILA)'; } } }
             x += TableEntry("User initiated connection", addLinkConditional(y, 'editMpsPolicy("User")', xxAccountAdminName));
             var y = ('<i>' + "None" + '</i>');
-            if (xxPolicies['Alert'].length > 0) { y = ''; for (var i in xxPolicies['Alert']) { if (y.length > 0) y += ', '; y += xxPolicies['Alert'][i]['AccessInfo']; if (xxPolicies['Alert'][i].MpsType == 1) { y += ' (CILA)'; } } }
+            if (xxPolicies['Alert'].length > 0) { y = ''; for (var i in xxPolicies['Alert']) { if (y.length > 0) y += ', '; y += EscapeHtml(xxPolicies['Alert'][i]['AccessInfo']); if (xxPolicies['Alert'][i].MpsType == 1) { y += ' (CILA)'; } } }
             x += TableEntry("Alert initiated connection", addLinkConditional(y, 'editMpsPolicy("Alert")', xxAccountAdminName));
             var y = ('<i>' + "None" + '</i>');
-            if (xxPolicies['Periodic'].length > 0) { y = ''; for (var i in xxPolicies['Periodic']) { if (y.length > 0) y += ', '; y += xxPolicies['Periodic'][i]['AccessInfo']; if (xxPolicies['Periodic'][i].MpsType == 1) { y += ' (CILA)'; } } }
+            if (xxPolicies['Periodic'].length > 0) { y = ''; for (var i in xxPolicies['Periodic']) { if (y.length > 0) y += ', '; y += EscapeHtml(xxPolicies['Periodic'][i]['AccessInfo']); if (xxPolicies['Periodic'][i].MpsType == 1) { y += ' (CILA)'; } } }
             var periodicPolicy = getItem(xxRemoteAccess['AMT_RemoteAccessPolicyRule'].responses, "PolicyRuleName", "Periodic");
             if (periodicPolicy) {
                 var exdata = atob(periodicPolicy['ExtendedData']);
@@ -9947,7 +9956,7 @@
                 for (var i in xxCiraServers) {
                     var desc = ':' + xxCiraServers[i]['Port'];
                     if (xxCiraServers[i]['CN']) desc += ', ' + xxCiraServers[i]['CN'];
-                    x += '<div class=itemBar onclick=showServerDetails(' + i + ')><div style=padding-top:3px><b>' + xxCiraServers[i]['AccessInfo'] + '</b>' + EscapeHtml(desc) + '</div></div>';
+                    x += '<div class=itemBar onclick=showServerDetails(' + i + ')><div style=padding-top:3px><b>' + EscapeHtml(xxCiraServers[i]['AccessInfo']) + '</b>' + EscapeHtml(desc) + '</div></div>';
                 }
             }
 
@@ -9961,7 +9970,7 @@
                 } else {
                     for (var i in proxies) {
                         //x += '<div class=itemBar onclick=showProxyDetails(' + i + ')><div style=padding-top:3px><b>' + EscapeHtml(proxies[i]['AccessInfo']) + ':' + proxies[i]['ProxyPort'] + '</b> / ' + EscapeHtml(proxies[i]['NetworkDnsSuffix']) + '</div></div>';
-                        x += '<div class=itemBar onclick=showProxyDetails(' + i + ')><div style=padding-top:3px><b>' + EscapeHtml(proxies[i]['AccessInfo']) + ':' + proxies[i]['Port'] + '</b> / ' + EscapeHtml(proxies[i]['NetworkDnsSuffix']) + '</div></div>';
+                        x += '<div class=itemBar onclick=showProxyDetails(' + i + ')><div style=padding-top:3px><b>' + EscapeHtml(proxies[i]['AccessInfo'] + ':' + proxies[i]['Port']) + '</b> / ' + EscapeHtml(proxies[i]['NetworkDnsSuffix']) + '</div></div>';
                     }
                 }
             }
@@ -9985,19 +9994,19 @@
             var policy = getItem(xxRemoteAccess['AMT_RemoteAccessPolicyRule'].responses, "PolicyRuleName", name);
             x += '<div style=height:26px><select id=d2server1 style=float:right;width:206px onchange=editMpsPolicyUpdate()>';
             x += '<option value=-1>' + "(None)";
-            for (var i in xxCiraServers) { x += '<option value=' + i + '' + ((xxPolicies[type][0] && xxPolicies[type][0]['Name'] == xxCiraServers[i]['Name']) ? ' selected' : '') + '>' + xxCiraServers[i]['AccessInfo'] }
+            for (var i in xxCiraServers) { x += '<option value=' + i + '' + ((xxPolicies[type][0] && xxPolicies[type][0]['Name'] == xxCiraServers[i]['Name']) ? ' selected' : '') + '>' + EscapeHtml(xxCiraServers[i]['AccessInfo']); }
             x += '</select><div>' + "Primary server" + '</div></div>';
             if (cilaSupport) { x += '<div style=height:26px><select id=d2server1cira style=float:right;width:206px onchange=editMpsPolicyUpdate()><option value=0>' + "CIRA - External" + '<option value=1' + (((xxPolicies[type][0]) && (xxPolicies[type][0].MpsType == 1))?' selected':'') + '>' + "CILA - Internal" + '</select><div>' + "Primary MPS Type" + '</div></div>'; }
             if (xxCiraServers.length > 1) {
                 x += '<div style=height:26px><select id=d2server2 style=float:right;width:206px onchange=editMpsPolicyUpdate()>';
                 x += '<option value=-1>' + "(None)";
-                for (var i in xxCiraServers) { x += '<option value=' + i + '' + ((xxPolicies[type][1] && xxPolicies[type][1]['Name'] == xxCiraServers[i]['Name']) ? ' selected' : '') + '>' + xxCiraServers[i]['AccessInfo'] }
+                for (var i in xxCiraServers) { x += '<option value=' + i + '' + ((xxPolicies[type][1] && xxPolicies[type][1]['Name'] == xxCiraServers[i]['Name']) ? ' selected' : '') + '>' + EscapeHtml(xxCiraServers[i]['AccessInfo']); }
                 x += '</select><div>' + "Secondary server" + '</div></div>';
                 if (cilaSupport) { x += '<div style=height:26px><select id=d2server2cira style=float:right;width:206px onchange=editMpsPolicyUpdate()><option value=0>' + "CIRA - External" + '<option value=1' + (((xxPolicies[type][1]) && (xxPolicies[type][1].MpsType == 1)) ? ' selected' : '') + '>' + "CILA - Internal" + '</select><div>' + "Secondary MPS Type" + '</div></div>'; }
             }
             var t, v = 0;
             if (policy) { v = policy['TunnelLifeTime']; }
-            x += '<div style=height:26px><input id=d2lifetime style=float:right;width:200px onchange=editMpsPolicyUpdate() value=' + v + '>';
+            x += '<div style=height:26px><input id=d2lifetime style=float:right;width:200px onchange=editMpsPolicyUpdate() value="' + EscapeHtml(v) + '">';
             x += '<div>' + "Tunnel lifetime (Seconds)" + '</div></div>';
             if (type == 'Periodic') {
                 t = 0;
@@ -10099,7 +10108,10 @@
             var x = '';
             if (xxAccountAdminName) x += "Enter up to 5 intranet domain suffix. If the computer is outside these domains, Intel&reg; AMT local ports will be closed and remote server connections will be active." + '<br><br>';
             if (editEnvironmentDetectionTmp.length == 0) { x += '<i>' + "No intranet domains, Environement detection disabled." + '</i><br>'; }
-            for (var i in editEnvironmentDetectionTmp) { x += '<div class=itemBar style=margin-right:0><div style=float:right>' + AddButton2("Remove", 'editEnvironmentDetectionRemove(' + i + ')') + '</div><div style=padding-top:3px;max-width:260px;overflow:hidden title="' + editEnvironmentDetectionTmp[i] + '"><b>' + editEnvironmentDetectionTmp[i] + '</b></div></div>'; }
+            for (var i in editEnvironmentDetectionTmp) {
+                var domain = EscapeHtml(editEnvironmentDetectionTmp[i]);
+                x += '<div class=itemBar style=margin-right:0><div style=float:right>' + AddButton2("Remove", 'editEnvironmentDetectionRemove(' + i + ')') + '</div><div style=padding-top:3px;max-width:260px;overflow:hidden title="' + domain + '"><b>' + domain + '</b></div></div>';
+            }
             if (xxAccountAdminName && editEnvironmentDetectionTmp.length < 5) { x += '<br><input id=edInput placeholder=intranet.org style=width:276px onkeyup=edInputChg() maxlength=63><input type=button id=edAdd value=Add style=width:80px;margin-left:5px onclick=editEnvironmentDetectionAdd()>'; }
             if (a == 1) QH('id_dialogOptions', x); else setDialogMode(11, "Environment Detection", xxAccountAdminName?3:1, editEnvironmentDetectionDlg, x);
             edInputChg();
@@ -10150,16 +10162,16 @@
             xxShowServerDetailsHandle = h;
             var server = xxCiraServers[h];
             var x = '';
-            x += addHtmlValue("Access Name", server['AccessInfo']);
-            if (server['Port']) x += addHtmlValue("Port", server['Port']);
-            if (server['CN']) x += addHtmlValue("Common Name", server['CN']);
+            x += addTextValue("Access Name", server['AccessInfo']);
+            if (server['Port']) x += addTextValue("Port", server['Port']);
+            if (server['CN']) x += addTextValue("Common Name", server['CN']);
 
             var credentiallink = getElementWithContextSelectorValue(xxRemoteAccessCredentiaLinks, server['Name']);
             if (credentiallink) {
                 var credentialselectorvalue = credentiallink['ElementInContext']['ReferenceParameters']['SelectorSet']['Selector']['Value'];
                 if (credentialselectorvalue.indexOf('Username') > 0) {
                     x += addHtmlValue("Authentication Type", "User & Pass / Server-Auth TLS");
-                    x += addHtmlValue("Remote ID", getInstance(xxMPSUserPass, credentialselectorvalue)['RemoteID']);
+                    x += addTextValue("Remote ID", getInstance(xxMPSUserPass, credentialselectorvalue)['RemoteID']);
                 } else {
                     x += addHtmlValue("Authentication Type", "Certificate / Mutual-Auth TLS");
                     // ###BEGIN###{!Certificates}
@@ -10168,7 +10180,7 @@
                     // ###BEGIN###{Certificates}
                     var c = getInstance(xxCertificates, credentialselectorvalue);
                     // ###END###{Certificates}
-                    x += addHtmlValue("Certificate Name", parseCertName(c['Subject'])['CN']);
+                    x += addTextValue("Certificate Name", parseCertName(c['Subject'])['CN']);
                 }
             }
 
@@ -10203,8 +10215,8 @@
         function showProxyDetails(h) {
             var proxy = xxRemoteAccess['IPS_HTTPProxyAccessPoint'].responses[h];
 
-            var x = addHtmlValue("Access name", proxy['AccessInfo'] + ':' + proxy['ProxyPort']);
-            x += addHtmlValue("DNS suffex", proxy['NetworkDnsSuffix']);
+            var x = addTextValue("Access name", proxy['AccessInfo'] + ':' + proxy['ProxyPort']);
+            x += addTextValue("DNS suffex", proxy['NetworkDnsSuffix']);
             //x += addHtmlValue("Proxy type", ['Administrator', 'Operating system'][proxy['ProxyType']]);
             x += addHtmlValue("Proxy type", ['Administrator', 'Operating system'][proxy['Type']]);
             //x += addHtmlValue("Last time used", proxy['LastTimeUsed']);
@@ -10277,7 +10289,7 @@
             x += '</span>';
             x += '<span id=d2ctype>';
             x += '<div style=height:26px><select id=d2cert style=float:right;width:206px onchange=AddRemoteAccessServerUpdate()>';
-            for (var i in certs) { x += '<option value=' + certs[i]['InstanceID'].substring(34) + '>' + parseCertName(certs[i]['Subject'])['CN']; }
+            for (var i in certs) { x += '<option value="' + EscapeHtml(certs[i]['InstanceID'].substring(34)) + '">' + EscapeHtml(parseCertName(certs[i]['Subject'])['CN']); }
             x += '</select><div>' + "Certificate" + '</div></div></span>';
             setDialogMode(11, "Add Remote Server", 3, AddRemoteAccessServerOk, x);
             AddRemoteAccessServerUpdate();
@@ -10328,12 +10340,13 @@
             if (xxdialogMode) return;
             var t = amtsysstate['AMT_GeneralSettings'].response['HostName'], y = amtsysstate['AMT_GeneralSettings'].response['DomainName'];
             if (y != null && y.length > 0) t += '.' + y;
-            var r = '<br><div style=height:26px><input id=d11name value="' + t + '" style=float:right;width:200px><div>' + "Name & Domain" + '</div></div>';
+            var r = '<br><div style=height:26px><input id=d11name style=float:right;width:200px><div>' + "Name & Domain" + '</div></div>';
             if (x == 1) {
                 var s = (amtsysstate['AMT_GeneralSettings'].response['SharedFQDN'] == true);
                 r += '<div style=height:26px><select id=d11fqdn style=float:right;width:200px><option value=true ' + (s?'selected':'') + '>' + "Shared, same as OS" + '<option value="false" ' + (s?'':'selected') + '>' + "Dedicated, different from OS" + '</select><div>' + "Name Sharing" + '</div></div>';
             }
             setDialogMode(11, "Computer Name", 3, editNameDlgOk, r);
+            Q('d11name').value = t;
         }
 
         function editNameDlgOk() {
@@ -10514,7 +10527,7 @@
             var x = TableStart();
             t = addrstr.split(',');
             for (var i = 0; i < t.length; i += 3) {
-                x += TableEntry('<b>' + t[i] + '</b><br><span style=font-size:10px>' + ipv6addrtype[t[i + 1]] + ", " + ipv6addrtype[+t[i + 2] + 5] + '</span>', '');
+                x += TableEntry('<b>' + EscapeHtml(t[i]) + '</b><br><span style=font-size:10px>' + ipv6addrtype[t[i + 1]] + ", " + ipv6addrtype[+t[i + 2] + 5] + '</span>', '');
             }
             setDialogMode(11, (netifid == 0 ? "IPv6 addresses for wired interface" : "IPv6 addresses for wireless interface"), 1, null, x + TableEnd());
         }
@@ -11712,8 +11725,8 @@
                         xxAlarms = response;
                         for (var i = 0; i < response.length; i++) {
                             var waketime = new Date(response[i]['StartTime']['Datetime']);
-                            var details = '<b>' + response[i]['ElementName'] + '</b>, ' + "wake on" + ' ' + waketime.toLocaleString().replace(', ', " at ");
-                            if (response[i]['Interval'] != undefined) { details += " and each" + _fmtinterval(response[i]['Interval']['Interval']); }
+                            var details = '<b>' + EscapeHtml(response[i]['ElementName']) + '</b>, ' + "wake on" + ' ' + waketime.toLocaleString().replace(', ', " at ");
+                            if (response[i]['Interval'] != undefined) { details += " and each" + EscapeHtml(_fmtinterval(response[i]['Interval']['Interval'])); }
                             if (response[i]['DeleteOnCompletion'] == true) { details += ", delete when done"; }
                             x += '<div class=itemBar onclick=showAlertDetails(' + i + ')><div style=float:right>';
                             if (xxAccountAdminName) x += ' ' + AddButton2("Edit...", 'showAddAlarm(" + i + ")');
@@ -11800,7 +11813,7 @@
                 wsstack.ExecMethodXml(amtstack.CompleteName('AMT_AlarmClockService'), 'AddAlarm', tpl,
                     function (ws, resuri, response, status) {
                         if (status != 200) { messagebox("Add alarm", format("Failed to add alarm. Status: {0}.<br/>Verify the alarm is for a future time.", status)); return; }
-                        if (response.Body['ReturnValue'] != 0) { messagebox("Add alarm", format("Failed to add alarm {0}.<br/>Verify the alarm is for a future time.", response.Body['ReturnValueStr'])); return; }
+                        if (response.Body['ReturnValue'] != 0) { messagebox("Add alarm", format("Failed to add alarm {0}.<br/>Verify the alarm is for a future time.", EscapeHtml(response.Body['ReturnValueStr']))); return; }
                         PullAlarms();
                     }
                 );
@@ -11819,11 +11832,12 @@
         function showAlertDetails(i) {
             if (xxdialogMode) return;
             var alarm = xxAlarms[i], waketime = new Date(alarm['StartTime']['Datetime']);
-            var x = '<div style=text-align:left>' + addHtmlValue("Name", alarm['ElementName']) + addHtmlValue("Wake time", waketime.toLocaleString().replace(', ', ' at '));
-            if (alarm['Interval'] != undefined) { x += addHtmlValue("Internal", _fmtinterval(alarm['Interval']['Interval'])); }
+            var x = '<div style=text-align:left>' + addTextValue("Name", alarm['ElementName']) + addHtmlValue("Wake time", waketime.toLocaleString().replace(', ', ' at '));
+            if (alarm['Interval'] != undefined) { x += addTextValue("Internal", _fmtinterval(alarm['Interval']['Interval'])); }
             x += addHtmlValue("After wake", (alarm['DeleteOnCompletion'] == true)?"Delete Alarm":"Keep Alarm") + '</div>';
-            messagebox(format("Alarm {0}", alarm['ElementName']), x);
-            setDialogMode(11, "Alarm " + alarm['ElementName'], 5, showAlertDetailsDelete, x, i);
+            var title = 'Alarm ' + EscapeHtml(alarm['ElementName']);
+            messagebox(title, x);
+            setDialogMode(11, title, 5, showAlertDetailsDelete, x, i);
         }
 
         function showAlertDetailsDelete(button, tag) {
@@ -11939,7 +11953,7 @@
             if (msg.indexOf('INFO: ') == 0) { msg = msg.substring(6); }
             if (msg.indexOf('SUCCESS: ') == 0) { msg = msg.substring(9); }
             if (msg.indexOf('ERROR: ') == 0) { msg = msg.substring(7); }
-            QH('id_scriptstatusstr', ', ' + msg);
+            Q('id_scriptstatusstr').textContent = ', ' + msg;
         }
 
         // Called by the "Stop" button on the script status bar. Causes the script to stop.
@@ -12421,9 +12435,9 @@
                 //for (var i in vs) { r += vs[i] + ' = ' + script_toString(runstate.variables[vs[i]]) + "\n"; }
                 for (var i in vs) {
                     if (typeof runstate.variables[vs[i]] == 'object') {
-                        r += '<b>' + vs[i] + '</b> = ' + ObjectToStringEx(runstate.variables[vs[i]], 2) + '<br>';
+                        r += '<b>' + EscapeHtml(vs[i]) + '</b> = ' + ObjectToStringEx(runstate.variables[vs[i]], 2) + '<br>';
                     } else {
-                        r += '<b>' + vs[i] + '</b> = ' + EscapeHtml(script_toString(runstate.variables[vs[i]])) + '<br>';
+                        r += '<b>' + EscapeHtml(vs[i]) + '</b> = ' + EscapeHtml(script_toString(runstate.variables[vs[i]])) + '<br>';
                     }
                 }
             }
@@ -12433,7 +12447,7 @@
             r = "Stopped, No Script";
             if (runstate && runstate != null) { r = script_states[runstate.state]; if (runstate.state > 0) r += ', ' + runstate.ip + ' : ' + script_decompile(runstate.script, runstate.ip); }
             if (r.length > 50) { r = r.substring(0, 50) + "..."; }
-            QH('EditScriptStatus', r);
+            Q('EditScriptStatus').textContent = r;
         }
 
         // Return a string from any input, if the input is an object, stringify it.
@@ -12446,7 +12460,7 @@
             if (e && (e.shiftKey == true)) {
                 // Save as script block
                 setDialogMode(11, "Script Block", 1, null, '<br><textarea id=scriptSaveScriptJsonBlock style=width:100%;height:200px;resize:vertical />');
-                QH('scriptSaveScriptJsonBlock', script_fConvertScriptToJsonBlock(Q('scriptarea').value));
+                Q('scriptSaveScriptJsonBlock').value = script_fConvertScriptToJsonBlock(Q('scriptarea').value);
             } else {
                 // Save as .mescript file
                 // ###BEGIN###{!Mode-NodeWebkit}
@@ -14015,7 +14029,7 @@
         function addOption(q, t, i) { var option = document.createElement('option'); option.text = t; option.value = i; Q(q).add(option); }
         function addDisabledOption(q, t, i) { var option = document.createElement('option'); option.text = t; option.value = i; option.disabled = 1; Q(q).add(option); }
         function passwordcheck(p) { if (p.length < 8) return false; var upper = 0, lower = 0, number = 0, nonalpha = 0; for (var i in p) { var c = p.charCodeAt(i); if ((c > 64) && (c < 91)) { upper = 1; } else if ((c > 96) && (c < 123)) { lower = 1; } else if ((c > 47) && (c < 58)) { number = 1; } else { nonalpha = 1; } } return ((upper + lower + number + nonalpha) == 4); }
-        function methodcheck(r) { if (r && r != null && r.Body && r.Body['ReturnValue'] != 0) { messagebox("Call Error", r.Header['Method'] + ': ' + (r.Body.ReturnValueStr + '').replace('_', ' ')); return true; } return false; }
+        function methodcheck(r) { if (r && r != null && r.Body && r.Body['ReturnValue'] != 0) { messagebox("Call Error", EscapeHtml(r.Header['Method'] + ': ' + (r.Body.ReturnValueStr + '').replace('_', ' '))); return true; } return false; }
         function TableStart() { return '<table class=\'log1 us\' cellpadding=0 cellspacing=0 style=width:100%;border-radius:8px><tr><td width=200px><p><td>'; }
         function TableStart2() { return '<table class=\'log1 us\' cellpadding=0 cellspacing=0 style=width:100%;border-radius:8px><tr><td><p><td>'; }
         function TableEntry(n, v) { return '<tr><td class=r1><p>' + n + '<td class=r1>' + v; }
@@ -14034,6 +14048,8 @@
         function getDocWidth() { if (window.innerWidth) return window.innerWidth; if (document.documentElement && document.documentElement.clientWidth && document.documentElement.clientWidth != 0) return document.documentElement.clientWidth; return document.getElementsByTagName('body')[0].clientWidth; }
         function getDocHeight() { if (window.innerHeight) return window.innerHeight; if (document.documentElement && document.documentElement.clientHeight && document.documentElement.clientHeight != 0) return document.documentElement.clientHeight; return document.getElementsByTagName('body')[0].clientHeight; }
         function addHtmlValue(t, v) { return '<div style=height:20px><div style=float:right;width:220px;overflow:hidden><b title="' + v + '">' + v + '</b></div><div>' + t + '</div></div>'; }
+        // 设备字段只在拼接页面时转义，保留协议栈和编辑表单使用的原值。
+        function addTextValue(t, v) { return addHtmlValue(EscapeHtml(t), EscapeHtml(v) ?? ''); }
         function addHtmlValueNoTitle(t, v) { return '<div style=height:20px><div style=float:right;width:220px;overflow:hidden>' + v + '</b></div><div>' + t + '</div></div>'; }
         function numbersOnly(e, x) { return (event.charCode == 0) || (event.charCode == x) || (event.charCode >= 48 && event.charCode <= 57); }
         function format(format) { var args = Array.prototype.slice.call(arguments, 1); return format.replace(/{(\d+)}/g, function (match, number) { return typeof args[number] != 'undefined' ? args[number] : match; }); };

@@ -127,15 +127,7 @@ test('高级参数要求已登记设备格式和固定面板，拒绝旧地址�
 });
 
 test('高级网络面板区分四种 Ping 响应状态，缺字段时显示未读到状态', async () => {
-  const { script } = compileLegacy(await readFile(new URL('../../web/index.html', import.meta.url), 'utf8'));
-  const cells = new Map();
-  const context = {
-    document: { currentScript: { src: '/legacy/assets/fixture/legacy-console.js' } },
-    legacyPage: { eventPrefix: 'fixture:' },
-    Q: () => ({}),
-    QH: (id, html) => cells.set(id, html),
-  };
-  runInNewContext(script, context);
+  const { context, element } = await legacyRenderingFixture();
   context.fullscreenonly = false;
   context.amtFirstPull = 4;
   context.xxAccountAdminName = 'fixture';
@@ -156,10 +148,93 @@ test('高级网络面板区分四种 Ping 响应状态，缺字段时显示未�
       ...(rmcp === undefined ? {} : { RmcpPingResponseEnabled: rmcp }),
     };
     context.updateSystemStatus();
-    const row = cells.get('id_TableNetworkSettingsSpan').match(/Respond to ping<td class=r1>(.*?)<tr>/s)?.[1];
+    const row = element('id_TableNetworkSettingsSpan').innerHTML.match(/Respond to ping<td class=r1>(.*?)<tr>/s)?.[1];
     assert.ok(row?.includes(label), `Ping 响应应显示 ${label}`);
     assert.equal(row.includes('showPingActionDlg()'), label !== '未读到状态');
   }
+});
+
+async function legacyRenderingFixture() {
+  const [page, common] = await Promise.all(['index.html', 'common-0.0.1.js'].map((name) =>
+    readFile(new URL(`../../web/${name}`, import.meta.url), 'utf8')));
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, { style: {} });
+    return elements.get(id);
+  };
+  const context = {
+    document: { currentScript: { src: '/legacy/assets/fixture/legacy-console.js' }, getElementById: element },
+    legacyPage: { eventPrefix: 'fixture:' },
+  };
+  runInNewContext(common + '\n' + compileLegacy(page).script, context);
+  return { context, element };
+}
+
+test('高级页将远程服务器和定时唤醒名称按原文显示', async () => {
+  const { context, element } = await legacyRenderingFixture();
+  const name = `运维 & "南区" < 2 '号'`;
+  const escaped = '运维 &amp; &quot;南区&quot; &lt; 2 &apos;号&apos;';
+  const remote = { AccessInfo: name, Port: 443, Name: 'Remote 1' };
+  Object.assign(context, {
+    amtversion: 12, xxAccountAdminName: 'fixture',
+    xxCiraServers: [remote],
+    xxRemoteAccessCredentiaLinks: [],
+    xxRemoteAccess: { AMT_RemoteAccessPolicyRule: { responses: [] } },
+    xxEnvironementDetection: { DetectionStrings: [] },
+    xxUserInitiatedCira: { EnabledState: 32768 },
+    xxPolicies: { User: [remote], Alert: [], Periodic: [] },
+  });
+  context.updateRemoteAccess();
+  assert.ok(element('id_TableRemoteAccess').innerHTML.includes(`<b>${escaped}</b>:443`));
+  assert.ok(element('id_TableRemoteAccess').innerHTML.includes(`&diams; ${escaped}</a>`));
+  context.editMpsPolicy('User');
+  assert.ok(element('id_dialogOptions').innerHTML.includes(`<option value=0 selected>${escaped}`));
+  context.xxdialogMode = 0;
+  context.showServerDetails(0);
+  assert.ok(element('id_dialogOptions').innerHTML.includes(`title="${escaped}">${escaped}</b>`));
+  assert.equal(remote.AccessInfo, name);
+
+  const alarm = { ElementName: name, StartTime: { Datetime: '2026-12-01T12:00:00Z' } };
+  context.amtstack = { Enum: (object, callback) => callback(null, object, [alarm], 200) };
+  context.PullAlarms();
+  assert.ok(element('id_TableAlarm').innerHTML.includes(`<b>${escaped}</b>`));
+  context.xxdialogMode = 0;
+  context.showAlertDetails(0);
+  assert.equal(element('id_dialogtitle').innerHTML, `Alarm ${escaped}`);
+  assert.ok(element('id_dialogOptions').innerHTML.includes(`title="${escaped}">${escaped}</b>`));
+  assert.equal(alarm.ElementName, name);
+  context.xxdialogMode = 0;
+  context.showAddAlarm(0);
+  assert.equal(element('d25alarm_name').value, name);
+});
+
+test('高级页转义订阅显示内容和有引号的属性，名称编辑仍使用原值', async () => {
+  const { context, element } = await legacyRenderingFixture();
+  const label = '运维 &amp; "事件"';
+  const escaped = '运维 &amp;amp; &quot;事件&quot;';
+  context.subscriptionsListeners = {
+    CIM_ListenerDestination: { responses: [{ Destination: label, DeliveryMode: 2 }] },
+    CIM_FilterCollectionSubscription: { responses: [{
+      Filter: { ReferenceParameters: { SelectorSet: { Selector: { Value: `Intel(r) ${label}` } } } },
+    }] },
+  };
+  context.processEventSubscriptions1();
+  assert.ok(element('id_TableEventSubscriptions').innerHTML.includes(
+    `title="Intel® ${escaped} - ${escaped}"><b>Intel® ${escaped}</b> - ${escaped}`));
+  context.showSubscriptionDetails(0);
+  assert.ok(element('id_dialogOptions').innerHTML.includes(`title="${escaped}">${escaped}</b>`));
+
+  context.xxdialogMode = 0;
+  context.subscriptionsFilters = [{ InstanceID: label, CollectionName: 'Event Filter ' + label }];
+  element('suburl').value = 'https://example.invalid/';
+  element('subauth').value = '0';
+  context.newSubscriptionButton();
+  assert.ok(element('id_dialogOptions').innerHTML.includes(`<option value="${escaped}">${escaped}</option>`));
+
+  context.xxdialogMode = 0;
+  context.amtsysstate = { AMT_GeneralSettings: { response: { HostName: label, DomainName: 'example.invalid' } } };
+  context.showEditNameDlg(1);
+  assert.equal(element('d11name').value, `${label}.example.invalid`);
 });
 
 test('外置事件绑定只解析已登记的界面动作和参数', () => {

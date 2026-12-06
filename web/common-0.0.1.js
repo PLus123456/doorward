@@ -40,11 +40,12 @@ function NoBreak(v) { return v.split(' ').join('&nbsp;'); }
 function ArrayElementMove(arr, from, to) { arr.splice(to, 0, arr.splice(from, 1)[0]); };
 
 // Print object for HTML
+// amt-console：对象的字段名和字段值均作为文本显示。
 function ObjectToStringEx(x, c) {
     var r = "";
     if (x != 0 && (!x || x == null)) return "(Null)";
-    if (x instanceof Array) { for (var i in x) { r += '<br />' + gap(c) + "Item #" + i + ': ' + ObjectToStringEx(x[i], c + 1); } }
-    else if (x instanceof Object) { for (var i in x) { r += '<br />' + gap(c) + i + ' = ' + ObjectToStringEx(x[i], c + 1); } }
+    if (x instanceof Array) { for (var i in x) { r += '<br />' + gap(c) + "Item #" + EscapeHtml(i) + ': ' + ObjectToStringEx(x[i], c + 1); } }
+    else if (x instanceof Object) { for (var i in x) { r += '<br />' + gap(c) + EscapeHtml(i) + ' = ' + ObjectToStringEx(x[i], c + 1); } }
     else { r += EscapeHtml(x); }
     return r;
 }
