@@ -10,7 +10,7 @@ import { startFakeAmt } from '../../tools/fake-amt.mjs';
 import { AmtClient, availablePowerActions, invokeConsent, readConsent } from '../amt/client.mjs';
 import { digestAuthorization, parseDigest } from '../amt/digest.mjs';
 import { field, parseSoap, Wsman } from '../amt/soap.mjs';
-import { requestAmtStorage, requestWsman } from '../amt/transport.mjs';
+import { AmtTimeoutError, requestAmtStorage, requestWsman } from '../amt/transport.mjs';
 
 async function localPath(t) {
   const directory = await mkdtemp('/tmp/amt-test-');
@@ -28,12 +28,14 @@ async function fixture(t, options = {}) {
   const fake = await startFakeAmt({ ...target, ...options });
   t.after(fake.close);
   const ref = { id: 'local-device', revision: 4 };
+  let resolutions = 0;
   const client = new AmtClient({ resolveTarget: (device, purpose) => {
     assert.equal(device, ref);
     assert.equal(purpose, 'wsman');
+    resolutions++;
     return target;
   } });
-  return { client, ref, target };
+  return { client, ref, target, resolutionCount: () => resolutions };
 }
 
 test('WS-Man reads typed inventory, state, overview and both firmware logs', async (t) => {
@@ -110,10 +112,23 @@ test('missing optional WS-Man classes keep overview fields unknown', async (t) =
 });
 
 test('older firmware can enumerate the power association through its base class', async (t) => {
-  const { client, ref } = await fixture(t, { initialPowerState: 'sleep', omitClasses: ['CIM_AssociatedPowerManagementService'] });
+  const { client, ref, resolutionCount } = await fixture(t, { initialPowerState: 'sleep', omitClasses: ['CIM_AssociatedPowerManagementService'] });
+  const polled = await client.probe(ref, { powerOnly: true });
+  assert.equal(polled.powerState, 'unknown');
+  assert.equal(polled.powerCapabilities.requestedStates, undefined);
+  assert.equal(resolutionCount(), 2); // 一次 WS-Man 读取含 HTTP Digest 质询。
   const status = await client.probe(ref);
   assert.equal(status.powerState, 'sleep');
   assert.deepEqual(availablePowerActions(status.powerState, status.powerCapabilities), ['on', 'cycle']);
+});
+
+test('background probes do at most two power reads and skip the overview', async (t) => {
+  const { client, ref, resolutionCount } = await fixture(t);
+  const result = await client.probe(ref, { powerOnly: true });
+  assert.equal(result.powerState, 'on');
+  assert.equal(result.amtVersion, '12.0.94');
+  assert.equal(result.overview, undefined);
+  assert.equal(resolutionCount(), 4); // 当前电源状态及操作系统待机状态，各做一次质询。
 });
 
 test('a rejected power command clears the staged one-time boot settings', async (t) => {
@@ -183,11 +198,21 @@ test('transport cancels a stalled reply and bounds the returned body', async (t)
     server.closeAllConnections();
     server.close(resolve);
   }));
-  await assert.rejects(requestWsman({ resolveTarget: () => target, body: '', timeoutMs: 25 }), { code: 'device_unreachable' });
+  const timeouts = [];
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (milliseconds) => {
+    timeouts.push(milliseconds);
+    return realTimeout(timeouts.length === 1 ? 25 : milliseconds);
+  });
+  await assert.rejects(requestWsman({ resolveTarget: () => target, body: '' }), AmtTimeoutError);
+  const abort = new AbortController();
+  const pending = requestWsman({ resolveTarget: () => target, body: '', timeoutMs: 25, signal: abort.signal });
+  await delay(15);
+  abort.abort();
+  await assert.rejects(pending, (error) => error.code === 'device_unreachable' && !(error instanceof AmtTimeoutError));
   mode = 'long';
   await assert.rejects(requestWsman({ resolveTarget: () => target, body: '', timeoutMs: 300 }), { code: 'amt_error' });
-  const abort = new AbortController();
-  abort.abort();
+  assert.deepEqual(timeouts, [15_000, 15_000, 15_000]);
   await assert.rejects(requestWsman({ resolveTarget: () => assert.fail('cancelled before resolution'), body: '', signal: abort.signal }),
     { code: 'device_unreachable' });
 });

@@ -80,7 +80,7 @@ async function demoFixture(t, relay) {
   assert.equal(login.next, 'done');
   assert.equal((await admin.request('GET', '/api/devices', 403)).error, 'setup_required');
   const recoveryCode = await enroll(admin);
-  return { device: demo.device, admin, account, recoveryCode };
+  return { device: demo.device, admin, account, recoveryCode, runtime: demo.app.runtime };
 }
 
 async function addUser(admin, role) {
@@ -201,8 +201,10 @@ test('验收 1、2、6、8 · 真实入口的登录、来源、角色和设备�
   assert.equal(await upgrade(t, admin, streamPath(ticket) + targetQuery).status, 401);
 
   const denials = await admin.request('GET', '/api/audit?type=denied&pageSize=100', 200);
-  assert.ok(denials.items.some(entry => entry.details.error === 'csrf' && entry.details.method === 'POST'));
-  assert.ok(denials.items.some(entry => entry.details.error === 'csrf' && entry.details.method === 'GET'));
+  const hasCsrfDenial = route => denials.items.some(({ details }) => details.error === 'csrf' &&
+    (details.route === route || details.routes?.some(item => item.route === route && item.count > 0)));
+  assert.ok(hasCsrfDenial('POST /api/stream-tickets'));
+  assert.ok(hasCsrfDenial('WS /api/stream'));
 });
 
 test('真实 WebSocket 仅在签发会话内消费一次短时票据', { timeout }, async t => {
@@ -216,13 +218,17 @@ test('真实 WebSocket 仅在签发会话内消费一次短时票据', { timeout
   assert.equal(await upgrade(t, second, streamPath(first.ticket)).status, 401);
 
   const { ticket } = await issue(admin, device, 'terminal');
+  const concurrent = await issue(admin, device, 'terminal');
   const live = upgrade(t, admin, streamPath(ticket));
   assert.equal(await live.status, 101);
   assert.deepEqual(await live.json(), { state: 'ready' });
   assert.equal(await upgrade(t, admin, streamPath(ticket)).status, 401);
 
-  const concurrent = await issue(admin, device, 'terminal');
-  assert.equal(await upgrade(t, admin, streamPath(concurrent.ticket)).status, 409);
+  const competing = upgrade(t, admin, streamPath(concurrent.ticket));
+  assert.equal(await competing.status, 101);
+  assert.equal(await competing.closed, 4409);
+  const denied = await admin.request('POST', '/api/stream-tickets', 409, { body: { deviceId: device.id, kind: 'terminal' } });
+  assert.equal(denied.error, 'busy');
 
   const expired = await issue(admin, device, 'desktop');
   const expiry = Date.parse(expired.expiresAt);
@@ -341,8 +347,8 @@ test('验收 13 · 四种流通过真实入口，记录连接并允许管理员�
   const all = await admin.request('GET', '/api/active-sessions', 200);
   assert.deepEqual(all.map(entry => entry.kind).sort(), ['advanced', 'desktop', 'media', 'terminal']);
   assert.ok(all.every(entry => entry.deviceId === device.id));
-  const overflow = await issue(admin, device, 'advanced');
-  assert.equal(await upgrade(t, admin, streamPath(overflow.ticket)).status, 409);
+  const overflow = await admin.request('POST', '/api/stream-tickets', 409, { body: { deviceId: device.id, kind: 'advanced' } });
+  assert.equal(overflow.error, 'busy');
   const own = await operator.request('GET', '/api/active-sessions', 200);
   assert.deepEqual(own.map(entry => entry.kind), ['terminal']);
   const adminDesktop = all.find(entry => entry.kind === 'desktop');
@@ -363,4 +369,76 @@ test('验收 13 · 四种流通过真实入口，记录连接并允许管理员�
   assert.ok(ends.some(entry => entry.details.reason === 'kicked' && entry.user === own[0].user));
   const blocked = audit.items.filter(entry => entry.type === 'denied' && entry.details.error === 'destructive_operation');
   assert.equal(blocked.length, 3);
+});
+
+const minute = 60_000;
+
+test('验收 18、22 · 流安静十分钟后仍可用，三类正常断开的审计均成功', { timeout }, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { device, admin } = await demoFixture(t, { connectTimeoutMs: 200 });
+  const desktop = await connect(t, admin, device, 'desktop');
+  const terminal = await connect(t, admin, device, 'terminal');
+  const advanced = await connect(t, admin, device, 'advanced');
+
+  now += 10 * minute + 1;
+  await setTimeout(420);
+  assert.ok([desktop, terminal, advanced].every(stream => stream.socket.readyState === WebSocket.OPEN));
+  await playTerminal(terminal);
+  const read = await advancedRequest(advanced, soap('AMT_GeneralSettings', `${ns.transfer}/Get`, ''));
+  assert.equal(read.status, 200);
+
+  for (const stream of [desktop, terminal]) stream.socket.close(1000);
+  advanced.socket.close();
+  assert.deepEqual(await Promise.all([desktop.closed, terminal.closed, advanced.closed]), [1000, 1000, 1005]);
+  await waitForIdle(admin);
+  const { items } = await admin.request('GET', '/api/audit?type=session.end', 200);
+  assert.deepEqual(items.map(entry => entry.details.kind).sort(), ['advanced', 'desktop', 'terminal']);
+  assert.ok(items.every(entry => entry.ok && entry.details.reason === 'user'));
+});
+
+test('验收 20 · GET 不延长闲置，主动触碰和已挂载镜像保持会话，卸载后重新计时', { timeout }, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { device, admin, account, recoveryCode, runtime } = await demoFixture(t, { connectTimeoutMs: 200 });
+  const quiet = await connect(t, admin, device, 'terminal');
+  now += 29 * minute;
+  await admin.request('GET', '/api/devices', 200);
+  now += minute + 1;
+  await admin.request('GET', '/api/session', 401);
+  assert.equal(await quiet.closed, 4401);
+
+  const current = sessionClient(admin.origin);
+  assert.equal((await current.request('POST', '/api/auth/login', 200, { body: account })).next, 'totp');
+  await current.request('POST', '/api/auth/totp', 200, { body: { recoveryCode } });
+  await current.refresh();
+  const desktop = await connect(t, current, device, 'desktop');
+  await playDesktop(desktop);
+  for (let step = 0; step < 2; step++) {
+    now += 23 * minute;
+    await current.request('POST', '/api/session/touch', 204);
+    await setTimeout(220);
+    assert.equal(desktop.socket.readyState, WebSocket.OPEN);
+  }
+
+  const media = await connect(t, current, device, 'media');
+  const mountId = runtime.active.list().find(entry => entry.kind === 'media').id;
+  assert.equal(runtime.active.isMediaMounted(mountId), false);
+  await playMedia(media);
+  assert.equal(runtime.active.isMediaMounted(mountId), true);
+  now += 31 * minute;
+  await current.request('GET', '/api/session', 200);
+  assert.equal(desktop.socket.readyState, WebSocket.OPEN);
+  media.socket.close(1000);
+  assert.equal(await media.closed, 1000);
+  const deadline = performance.now() + 2000;
+  while (runtime.active.isMediaMounted(mountId)) {
+    assert.ok(performance.now() < deadline, '已关闭的镜像仍被视作挂载');
+    await setTimeout(10);
+  }
+  now += 29 * minute;
+  await current.request('GET', '/api/session', 200);
+  now += minute + 1;
+  await current.request('GET', '/api/session', 401);
+  assert.equal(await desktop.closed, 4401);
 });

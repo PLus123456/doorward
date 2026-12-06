@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { openAudit } from '../audit.mjs';
 import { parseConfig } from '../config.mjs';
 import { ApiError } from '../errors.mjs';
-import { totpCode, TOTP_STEP_MS } from '../identity-crypto.mjs';
-import { createFirstAdmin, createIdentity } from '../identity.mjs';
+import { sha256, totpCode, TOTP_STEP_MS } from '../identity-crypto.mjs';
+import { clearAccountLoginLimits, createFirstAdmin, createIdentity } from '../identity.mjs';
 import { initKey, openStore } from '../store.mjs';
 
 const fakePassword = () => randomBytes(24).toString('base64url');
@@ -35,16 +35,20 @@ function fixture(t, options = {}) {
     },
   };
   function reopen() {
+    identity?.close();
     audit?.close();
     store?.close();
     store = openStore(config);
     audit = openAudit(config, store);
     Object.assign(runtime, { store, audit });
     identity = createIdentity(runtime);
+    runtime.identity = identity;
   }
   t.after(() => {
-    try { audit?.close(); } finally {
-      try { store?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+    try { identity?.close(); } finally {
+      try { audit?.close(); } finally {
+        try { store?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+      }
     }
   });
   initKey(config);
@@ -59,7 +63,7 @@ function fixture(t, options = {}) {
       res: { getHeader: key => cookies.get(key), setHeader: (key, value) => cookies.set(key, value) },
       send(status, data) { this.result = { status, data }; },
       audit(type, summary, ok = true, details = {}) {
-        audit.record({ type, summary, ok, details, ip, user: this.user?.username ?? null });
+        audit.record({ type, summary, ok, details, ip, user: this.user?.username ?? null, uid: this.user?.id ?? null });
       },
     };
     identity.authenticate(ctx);
@@ -163,28 +167,34 @@ test('无默认管理员，设置两步验证，密码步骤与正式会话隔�
   assert.equal((await f.request('GET', '/api/session', { jar: success.jar, https: true })).status, 401);
 });
 
-test('错误在账号与来源地址上独立计数，锁定与失败记录会保留，解锁后可以登录', async t => {
+test('锁定绑定来源，匿名审计只归属已知账号，正常来源仍可登录', async t => {
   const f = fixture(t);
-  await f.seed();
+  const admin = await f.seed();
   f.runtime.store.update(state => { state.settings.maxLoginFailures = 3; });
+  const updates = t.mock.method(f.runtime.store, 'update');
   const wrong = { ...f.account, password: fakePassword() };
   const tryPassword = (body, ip) => f.login(body, { ip });
   const firstWrong = await tryPassword(wrong, '127.0.0.2');
   const unknown = await tryPassword({ ...wrong, username: 'unknown' }, '127.0.0.6');
   assert.deepEqual(firstWrong.data, unknown.data);
-  assert.equal((await tryPassword(wrong, '127.0.0.3')).status, 401);
-  const lockedUser = await tryPassword(wrong, '127.0.0.4');
+  assert.equal((await tryPassword(wrong, '127.0.0.2')).status, 401);
+  assert.equal(updates.mock.callCount(), 0);
+  const lockedUser = await tryPassword(wrong, '127.0.0.2');
   assert.equal(lockedUser.status, 429);
   assert.equal(lockedUser.data.retryAfterSec, 900);
+  assert.equal(updates.mock.callCount(), 1);
+  assert.equal((await tryPassword(f.account, '127.0.0.2')).data.error, 'locked');
+  assert.equal(updates.mock.callCount(), 1);
   f.reopen();
-  assert.equal((await tryPassword(f.account, '127.0.0.5')).data.error, 'locked');
+  assert.equal((await tryPassword(f.account, '127.0.0.2')).data.error, 'locked');
+  assert.equal((await tryPassword(f.account, '127.0.0.5')).status, 200);
   assert.equal((await tryPassword({ ...wrong, username: 'unknown2' }, '127.0.0.6')).status, 401);
   assert.equal((await tryPassword({ ...wrong, username: 'unknown3' }, '127.0.0.6')).status, 429);
-  assert.equal((await tryPassword({ ...wrong, username: 'unknown4' }, '127.0.0.6')).data.error, 'locked');
+  assert.equal((await tryPassword(f.account, '127.0.0.6')).data.error, 'locked');
   const audit = f.runtime.audit.query(new URLSearchParams(), null).items;
-  assert.equal(audit.filter(row => row.type === 'login.fail').length, 6);
-  assert.equal(audit.filter(row => row.type === 'login.locked').length, 4);
-  assert.ok(audit.filter(row => row.type === 'login.fail').every(row => row.user === null));
+  assert.ok(audit.some(row => row.type === 'login.fail' && row.user === null && row.details.account === admin.username));
+  assert.ok(audit.some(row => row.type === 'login.locked' && row.details.account === admin.username));
+  assert.equal(JSON.stringify(audit).includes('unknown'), false);
   f.advance(15 * 60_000 + 1);
   assert.equal((await tryPassword(f.account, '127.0.0.6')).status, 200);
 });
@@ -201,6 +211,8 @@ test('闲置与最长时间分别到期，改密立即作废全部旧会话', as
   assert.equal(firstInfo[0].current, true);
   assert.equal(firstInfo[0].id === first.get('amt_session'), false);
   f.advance(30_000);
+  assert.equal((await f.request('GET', '/api/session', { jar: first })).status, 200);
+  assert.equal(f.validate(firstInfo[0].id).session.lastSeenAt, Date.parse(firstInfo[0].lastSeenAt));
   const second = (await f.login()).jar;
   f.advance(30_000);
   assert.equal(f.validate(firstInfo[0].id), null);
@@ -208,8 +220,8 @@ test('闲置与最长时间分别到期，改密立即作废全部旧会话', as
   const secondInfo = (await f.request('GET', '/api/session', { jar: second })).data;
   assert.equal(secondInfo.idleTimeoutSec, 60);
   while (f.now() + 30_000 < Date.parse(secondInfo.expiresAt)) {
+    assert.equal((await f.request('POST', '/api/session/touch', { jar: second })).status, 204);
     f.advance(30_000);
-    assert.equal((await f.request('GET', '/api/session', { jar: second })).status, 200);
   }
   f.advance(30_000);
   assert.equal((await f.request('GET', '/api/session', { jar: second })).status, 401);
@@ -278,9 +290,14 @@ test('用户变更要求管理员近期验证，可撤销会话，停用与重�
 
   f.advance(5 * 60_000);
   assert.equal((await request('GET', '/api/users')).status, 200);
-  assert.equal((await request('DELETE', `/api/users/${id}`)).data.error, 'reauth_required');
-  const refreshed = await f.login(f.account, { jar });
-  assert.equal(refreshed.status, 200);
+  const forbidden = await request('DELETE', `/api/users/${id}`);
+  assert.equal(forbidden.data.error, 'reauth_required');
+  assert.equal(forbidden.data.message, '这一步要再验证一次身份。');
+  assert.equal((await request('PATCH', '/api/settings', { idleTimeoutMin: 20 })).data.error, 'reauth_required');
+  const refreshed = await request('POST', '/api/account/reauth', { password: f.account.password });
+  assert.equal(refreshed.status, 204);
+  assert.equal(refreshed.setCookies.length, 0);
+  assert.equal((await request('PATCH', '/api/settings', { idleTimeoutMin: 20 })).status, 200);
   assert.equal((await request('DELETE', `/api/users/${id}`)).status, 204);
   assert.equal((await f.request('GET', '/api/session', { jar: temporary })).status, 401);
   f.reopen();
@@ -288,8 +305,9 @@ test('用户变更要求管理员近期验证，可撤销会话，停用与重�
 });
 
 test('设置严格校验，通知只发固定内容、仅允许服务器预先配置的目标', async t => {
+  const url = `https://notification.invalid/action/${randomBytes(16).toString('hex')}`;
   const f = fixture(t, {
-    webhookOrigin: 'https://notification.invalid', allowedTargets: [{ address: '192.0.2.10', ports: [16992] }],
+    webhookUrl: url, allowedTargets: [{ address: '192.0.2.10', ports: [16992] }],
   });
   await f.seed();
   f.runtime.store.update(state => { state.settings.requireTotp = false; });
@@ -303,7 +321,9 @@ test('设置严格校验，通知只发固定内容、仅允许服务器预先�
   const bad = await request('PATCH', '/api/settings', { allowedTargets: [], maxLoginFailures: 1.5, notifyWebhookUrl: 'http://127.0.0.1:43456/path' });
   assert.equal(bad.status, 422);
   assert.deepEqual(Object.keys(bad.data.fields).sort(), ['maxLoginFailures', 'notifyWebhookUrl', 'settings']);
-  const url = `https://notification.invalid/action/${randomBytes(16).toString('hex')}`;
+  const other = await request('PATCH', '/api/settings', { notifyWebhookUrl: `https://notification.invalid/other` });
+  assert.equal(other.status, 422);
+  assert.ok(other.data.message.includes('通知地址'));
   const updated = await request('PATCH', '/api/settings', { notifyWebhookUrl: url, lockoutMin: 7 });
   assert.equal(updated.status, 200);
   assert.equal(updated.data.notifyWebhookUrl === url, true);
@@ -320,6 +340,158 @@ test('设置严格校验，通知只发固定内容、仅允许服务器预先�
   assert.ok(audit.some(row => row.type === 'settings.update'));
   assert.equal(JSON.stringify(audit).includes(url), false);
   const system = (await request('GET', '/api/system')).data;
-  assert.deepEqual(system.allowedTargets, ['192.0.2.10']);
+  assert.deepEqual(system.allowedTargets, ['192.0.2.10:16992']);
   assert.equal(system.https, false);
+});
+
+test('再次验证共享验证码和恢复码的防重放，只延长当前会话的验证时效', async t => {
+  const f = fixture(t);
+  const administrator = await f.seed();
+  const jar = (await f.login()).jar;
+  const current = (method, path, body = {}) => f.request(method, path, { jar, body });
+  const { secret } = (await current('POST', '/api/account/totp/setup')).data;
+  const { recoveryCodes } = (await current('POST', '/api/account/totp/enable', { code: codeAt(secret, f.now()) })).data;
+  const other = (await f.login()).jar;
+  assert.equal((await f.request('POST', '/api/auth/totp', { jar: other, body: { recoveryCode: recoveryCodes[0] } })).status, 200);
+  const before = (await current('GET', '/api/session')).data;
+  const beforeRows = (await current('GET', '/api/account/sessions')).data;
+  const thisId = beforeRows.find(row => row.current).id;
+  const otherId = beforeRows.find(row => !row.current).id;
+  const otherAuthTime = f.validate(otherId).session.authenticatedAt;
+
+  f.advance(5 * 60_000);
+  assert.equal((await current('PATCH', '/api/settings', { idleTimeoutMin: 25 })).data.error, 'reauth_required');
+  const password = f.account.password;
+  const code = codeAt(secret, f.now());
+  assert.equal((await current('POST', '/api/account/reauth', { password: fakePassword(), code })).data.error, 'bad_credentials');
+  assert.equal((await current('POST', '/api/account/reauth', { password, code: '' })).data.error, 'bad_code');
+  const refreshed = await current('POST', '/api/account/reauth', { password, code });
+  assert.equal(refreshed.status, 204);
+  assert.equal(refreshed.setCookies.length, 0);
+  const after = (await current('GET', '/api/session')).data;
+  assert.equal(before.csrfToken === after.csrfToken, true);
+  assert.equal(before.expiresAt, after.expiresAt);
+  assert.equal(f.validate(thisId).session.authenticatedAt, f.now());
+  assert.equal(f.validate(otherId).session.authenticatedAt, otherAuthTime);
+  assert.equal((await current('PATCH', '/api/settings', { idleTimeoutMin: 25 })).status, 200);
+  const otherSettings = await f.request('PATCH', '/api/settings', { jar: other, body: { idleTimeoutMin: 30 } });
+  assert.equal(otherSettings.data.error, 'reauth_required');
+  assert.equal((await f.request('POST', '/api/account/reauth', { jar: other, body: { password, code } })).data.error, 'bad_code');
+  const login = (await f.login()).jar;
+  assert.equal((await f.request('POST', '/api/auth/totp', { jar: login, body: { code } })).data.error, 'bad_code');
+
+  assert.equal((await current('POST', '/api/account/reauth', { password, recoveryCode: recoveryCodes[0] })).data.error, 'bad_code');
+  assert.equal((await current('POST', '/api/account/reauth', { password, recoveryCode: recoveryCodes[1] })).status, 204);
+  const repeated = await f.request('POST', '/api/auth/totp', { jar: login, body: { recoveryCode: recoveryCodes[1] } });
+  assert.equal(repeated.data.error, 'bad_code');
+  const audit = f.runtime.audit.query(new URLSearchParams(), null).items;
+  assert.ok(audit.some(row => row.user === administrator.username && row.type === 'login.ok' && row.details.route === 'POST /api/account/reauth'));
+  assert.ok(audit.some(row => row.user === administrator.username && row.type === 'login.fail' && row.details.route === 'POST /api/account/reauth'));
+
+  f.runtime.store.update(state => { state.settings.maxLoginFailures = 3; });
+  assert.equal((await f.login({ ...f.account, password: fakePassword() })).data.error, 'bad_credentials');
+  assert.equal((await current('POST', '/api/account/reauth', { password, code: '' })).data.error, 'locked');
+  assert.equal((await f.login()).data.error, 'locked');
+});
+
+test('设置镜像活动标记后暂停闲置，释放从当时起算，并保留最长会话限制', async t => {
+  const f = fixture(t);
+  await f.seed();
+  f.runtime.store.update(state => {
+    Object.assign(state.settings, { requireTotp: false, idleTimeoutMin: 1, maxSessionHours: 0.25 });
+  });
+  const jar = (await f.login()).jar;
+  const { id } = (await f.request('GET', '/api/account/sessions', { jar })).data[0];
+  const releaseFirst = f.runtime.identity.holdMedia(id);
+  const releaseSecond = f.runtime.identity.holdMedia(id);
+  f.advance(5 * 60_000);
+  assert.equal(f.validate(id).session.idleExpiresAt, null);
+  releaseFirst();
+  releaseFirst();
+  assert.equal(f.validate(id).session.idleExpiresAt, null);
+  releaseSecond();
+  assert.equal(f.validate(id).session.idleExpiresAt, f.now() + 60_000);
+
+  const releaseLast = f.runtime.identity.holdMedia(id);
+  f.advance(10 * 60_000);
+  assert.equal(f.validate(id), null);
+  releaseLast();
+  assert.equal(f.runtime.identity.holdMedia(id), null);
+  assert.equal((await f.request('POST', '/api/session/touch', { jar })).status, 401);
+});
+
+test('轮询 GET 和活动上报不会同步改写状态，正常关停合并最近活动', async t => {
+  const f = fixture(t);
+  await f.seed();
+  const jar = (await f.login()).jar;
+  const { id } = (await f.request('GET', '/api/account/sessions', { jar })).data[0];
+  const path = join(f.runtime.config.dataDir, 'state.json');
+  const before = statSync(path, { bigint: true });
+  const persisted = f.runtime.store.state.sessions.find(row => row.id === id).lastSeenAt;
+  for (let second = 0; second < 60; second++) {
+    f.advance(1000);
+    assert.equal((await f.request('GET', '/api/session', { jar })).status, 200);
+  }
+  assert.equal(f.validate(id).session.lastSeenAt, persisted);
+  assert.equal((await f.request('POST', '/api/session/touch', { jar })).status, 204);
+  assert.equal(f.validate(id).session.lastSeenAt, f.now());
+  assert.equal(f.runtime.store.state.sessions.find(row => row.id === id).lastSeenAt, persisted);
+  const unchanged = statSync(path, { bigint: true });
+  assert.equal(unchanged.mtimeNs, before.mtimeNs);
+  assert.equal(unchanged.ino, before.ino);
+  f.reopen();
+  assert.equal(f.runtime.store.state.sessions.find(row => row.id === id).lastSeenAt, f.now());
+});
+
+test('认证计数没有可用容量时拒绝新认证，恢复指定来源的独立桶', async t => {
+  const f = fixture(t);
+  await f.seed();
+  const adminSession = (await f.login()).jar;
+  f.runtime.store.update(state => {
+    const expiresAt = f.now() + 60_000;
+    state.limits = Object.fromEntries(Array.from({ length: 8192 }, (_, index) => [
+      `ip:${sha256(`测试夹具 ${index}`)}`, { count: 1, expiresAt, lockedUntil: 0 },
+    ]));
+  });
+  const options = { ip: '127.0.0.6' };
+  assert.equal((await f.login(f.account, options)).data.error, 'rate_limited');
+  const reauth = await f.request('POST', '/api/account/reauth', {
+    ...options, jar: adminSession, body: { password: f.account.password },
+  });
+  assert.equal(reauth.data.error, 'rate_limited');
+  assert.equal(Object.keys(f.runtime.store.state.limits).length, 8192);
+  f.advance(60_000);
+  assert.equal((await f.login(f.account, options)).status, 200);
+  const targetSource = `ip:${sha256(options.ip)}`;
+  const otherSource = `ip:${sha256('127.0.0.7')}`;
+  const lock = { count: 5, expiresAt: f.now() + 60_000, lockedUntil: f.now() + 60_000 };
+  const recovery = { limits: { [targetSource]: lock, [otherSource]: lock } };
+  assert.equal(clearAccountLoginLimits(recovery, f.account.username), 0);
+  assert.equal(clearAccountLoginLimits(recovery, f.account.username, options.ip), 1);
+  assert.deepEqual(Object.keys(recovery.limits), [otherSource]);
+});
+
+test('临时密码签发后 72 小时失效，管理员重新签发后可再次登录', async t => {
+  const f = fixture(t);
+  await f.seed();
+  f.runtime.store.update(state => { state.settings.requireTotp = false; });
+  const admin = (await f.login()).jar;
+  const response = await f.request('POST', '/api/users', {
+    jar: admin, body: { username: 'temporary', displayName: '测试用户', role: 'viewer' },
+  });
+  assert.equal(response.status, 201);
+  const { user, tempPassword } = response.data;
+  const credentials = { username: user.username, password: tempPassword };
+  const hours72 = 72 * 60 * 60_000;
+  assert.equal(f.runtime.store.state.users.find(row => row.id === user.id).tempPasswordExpiresAt, f.now() + hours72);
+  f.advance(hours72 - 1);
+  const before = await f.login(credentials);
+  assert.equal(before.status, 200);
+  f.advance(1);
+  assert.equal((await f.login(credentials)).data.error, 'bad_credentials');
+  const refreshedAdmin = (await f.login()).jar;
+  const reset = await f.request('POST', `/api/users/${user.id}/reset-password`, { jar: refreshedAdmin });
+  assert.equal(reset.status, 200);
+  assert.equal(f.runtime.store.state.users.find(row => row.id === user.id).tempPasswordExpiresAt, f.now() + hours72);
+  assert.equal((await f.login({ ...credentials, password: reset.data.tempPassword })).status, 200);
 });

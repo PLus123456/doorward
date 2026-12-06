@@ -10,6 +10,7 @@ const unknown = {
   powerCapabilities: null,
   error: null,
   readAt: 0,
+  overviewReadAt: null,
 };
 
 const errors = {
@@ -21,7 +22,12 @@ const errors = {
 
 const watchPeriodMs = 30_000;
 const watchIntervalMs = 2_000;
+const overviewCacheMs = 30_000;
 const pollConcurrency = 4;
+
+export function isAmtAuthenticationFailure(error) {
+  return error instanceof AmtError && error.code === 'amt_auth_failed';
+}
 
 export function amtApiError(error) {
   if (error instanceof ApiError) return error;
@@ -30,93 +36,177 @@ export function amtApiError(error) {
   return new ApiError(status, code, message);
 }
 
-export function deviceReference(row) {
-  return { id: row.id, revision: row.connectionRevision };
+function failed(previous, error, readAt, overviewReadAt) {
+  return {
+    ...unknown,
+    reachable: false,
+    power: previous.power,
+    amtVersion: previous.amtVersion,
+    overviewError: error.message,
+    error,
+    readAt,
+    overviewReadAt,
+  };
 }
 
-export function createDeviceStatus({ find, list, client, pollIntervalMs = 30_000 }) {
+export function createDeviceStatus({
+  find, list, client, storeAuthenticationPause, onAuthenticationRejected, pollIntervalMs = 30_000, now = Date.now,
+}) {
   const cache = new Map();
   const pending = new Map();
   const watchedUntil = new Map();
+  const paused = new Map();
+  const authGenerations = new Map();
+  const authError = new ApiError(502, 'amt_auth_failed', errors.amt_auth_failed[1]);
   let timer;
   let closed = false;
-
-  function current(row) {
-    const entry = cache.get(row.id);
-    return entry && entry.revision === row.connectionRevision ? entry.status : unknown;
-  }
-
-  async function read(row) {
-    try {
-      const result = await client.probe(deviceReference(row));
-      const readAt = Date.now();
-      return {
-        reachable: true,
-        power: { state: result.powerState, checkedAt: new Date(readAt).toISOString() },
-        amtVersion: result.amtVersion,
-        overview: result.overview,
-        overviewError: result.overviewError,
-        powerCapabilities: result.powerCapabilities,
-        error: null,
-        readAt,
-      };
-    } catch (error) {
-      const safe = amtApiError(error);
-      const previous = current(row);
-      return {
-        ...unknown,
-        reachable: false,
-        power: previous.power,
-        amtVersion: previous.amtVersion,
-        overviewError: safe.message,
-        error: safe,
-        readAt: Date.now(),
-      };
-    }
-  }
 
   function stillCurrent(row) {
     const saved = find(row.id);
     return !!saved && saved.connectionRevision === row.connectionRevision;
   }
 
-  function refresh(row) {
-    const key = `${row.id}:${row.connectionRevision}`;
-    const existing = pending.get(key);
-    if (existing) return existing;
+  function authenticationError(row) {
+    const saved = find(row.id);
+    if (!saved || saved.connectionRevision !== row.connectionRevision) return null;
+    const pausedInMemory = paused.has(row.id) && paused.get(row.id) === row.connectionRevision;
+    return saved.authProbePaused || pausedInMemory ? authError : null;
+  }
+
+  function reference(row) {
+    return { id: row.id, revision: row.connectionRevision, authGeneration: authGenerations.get(row.id) ?? 0 };
+  }
+
+  function rejectAuthentication(row, authGeneration) {
+    if (!stillCurrent(row) || authGeneration !== reference(row).authGeneration || authenticationError(row)) return;
+    paused.set(row.id, row.connectionRevision);
+    try {
+      storeAuthenticationPause(row, true);
+    } catch {
+      // 即使暂时不能写盘，也要在本进程停止使用被拒的凭据。
+    }
+    onAuthenticationRejected(row.id);
+  }
+
+  function current(row) {
+    const entry = cache.get(row.id);
+    const saved = entry && entry.revision === row.connectionRevision ? entry.status : unknown;
+    return authenticationError(row) ? failed(saved, authError, saved.readAt, saved.overviewReadAt) : saved;
+  }
+
+  async function read(row, powerOnly, retryAuthentication) {
+    const attempt = { ...reference(row), retryAuthentication };
+    try {
+      const result = await client.probe(attempt, { powerOnly });
+      if (retryAuthentication && stillCurrent(row)) {
+        if (authenticationError(row)) {
+          try {
+            storeAuthenticationPause(row, false);
+            paused.delete(row.id);
+          } catch {
+            throw new ApiError(503, 'internal', '暂时无法保存设备连接状态。');
+          }
+        }
+        // 人工测试已确认这份凭据可用。更早发出的请求不能再次暂停它。
+        authGenerations.set(row.id, attempt.authGeneration + 1);
+      }
+      const previous = current(row);
+      if (authenticationError(row)) return previous;
+      const readAt = now();
+      const overview = powerOnly ? {
+        overview: previous.overview,
+        overviewError: previous.error ? null : previous.overviewError,
+        overviewReadAt: previous.error ? null : previous.overviewReadAt,
+      } : {
+        overview: result.overview,
+        overviewError: result.overviewError,
+        overviewReadAt: readAt,
+      };
+      const inexactPower = powerOnly && result.powerState === 'unknown' && previous.power.checkedAt !== null;
+      const requestedStates = result.powerCapabilities?.requestedStates;
+      return {
+        reachable: true,
+        power: inexactPower ? previous.power : { state: result.powerState, checkedAt: new Date(readAt).toISOString() },
+        amtVersion: result.amtVersion ?? previous.amtVersion,
+        ...overview,
+        powerCapabilities: powerOnly ? {
+          ...previous.powerCapabilities,
+          ...(requestedStates ? { requestedStates } : {}),
+        } : result.powerCapabilities,
+        error: null,
+        readAt,
+      };
+    } catch (error) {
+      if (isAmtAuthenticationFailure(error)) rejectAuthentication(row, attempt.authGeneration);
+      const readAt = now();
+      const previous = current(row);
+      return failed(previous, amtApiError(error), readAt, powerOnly ? previous.overviewReadAt : readAt);
+    }
+  }
+
+  function statusKey(row) {
+    return `${row.id}:${row.connectionRevision}`;
+  }
+
+  async function refresh(row, { powerOnly = false, retryAuthentication = false } = {}) {
     if (closed) throw new ApiError(502, 'device_unreachable', '服务正在关闭。');
-    const task = read(row).then(status => {
+    if (!stillCurrent(row)) {
+      const error = new ApiError(409, 'not_available', '设备设置已变更，请重新操作。');
+      return failed(unknown, error, now(), null);
+    }
+    const rejected = authenticationError(row);
+    if (rejected && !retryAuthentication) return current(row);
+    const key = statusKey(row);
+    const existing = pending.get(key);
+    if (existing) {
+      const adequate = !existing.powerOnly && (!retryAuthentication || existing.retryAuthentication);
+      if (powerOnly || adequate) return existing.task;
+      // 完整读取不能被正在进行的后台快查替代，也不并发发第二组请求。
+      await existing.task;
+      return refresh(row, { powerOnly, retryAuthentication });
+    }
+    const task = read(row, powerOnly, retryAuthentication).then(status => {
       if (stillCurrent(row)) cache.set(row.id, { revision: row.connectionRevision, status });
       return status;
     }).finally(() => pending.delete(key));
-    pending.set(key, task);
+    pending.set(key, { task, powerOnly, retryAuthentication });
     return task;
   }
 
   function tick() {
     const slots = pollConcurrency - pending.size;
     if (slots <= 0) return;
-    const now = Date.now();
+    const time = now();
     for (const [id, until] of watchedUntil) {
-      if (until <= now) watchedUntil.delete(id);
+      if (until <= time) watchedUntil.delete(id);
     }
     const due = list().filter(row => {
       const interval = watchedUntil.has(row.id) ? Math.min(watchIntervalMs, pollIntervalMs) : pollIntervalMs;
-      return now - current(row).readAt >= interval && !pending.has(`${row.id}:${row.connectionRevision}`);
+      return !authenticationError(row) && time - current(row).readAt >= interval && !pending.has(statusKey(row));
     });
     due.sort((a, b) => current(a).readAt - current(b).readAt);
-    for (const row of due.slice(0, slots)) void refresh(row);
+    for (const row of due.slice(0, slots)) void refresh(row, { powerOnly: true });
   }
 
   return {
     current,
     refresh,
+    reference,
+    authenticationError,
+    rejectAuthentication,
+    needsOverview(row) {
+      if (authenticationError(row)) return false;
+      const { overviewReadAt } = current(row);
+      return overviewReadAt === null || now() - overviewReadAt >= overviewCacheMs;
+    },
     clear(id) {
       cache.delete(id);
       watchedUntil.delete(id);
+      paused.delete(id);
+      authGenerations.delete(id);
     },
     watch(row) {
-      if (stillCurrent(row)) watchedUntil.set(row.id, Date.now() + watchPeriodMs);
+      if (stillCurrent(row)) watchedUntil.set(row.id, now() + watchPeriodMs);
     },
     start() {
       if (closed || timer) return;
@@ -127,7 +217,7 @@ export function createDeviceStatus({ find, list, client, pollIntervalMs = 30_000
     async close() {
       closed = true;
       clearInterval(timer);
-      await Promise.allSettled(pending.values());
+      await Promise.allSettled([...pending.values()].map(entry => entry.task));
     },
   };
 }

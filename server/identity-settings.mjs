@@ -1,5 +1,7 @@
 import { isIP } from 'node:net';
+import { normalizeWebhookUrl } from './config.mjs';
 import { ApiError } from './errors.mjs';
+import { formatAllowedTargets } from './targets.mjs';
 
 const minute = 60_000;
 const defaults = Object.freeze({
@@ -28,18 +30,9 @@ export function expiresAt(session, settings) {
   return session.createdAt + settings.maxSessionHours * 60 * minute;
 }
 
-export function sessionIsLive(session, settings, now) {
-  return session.lastSeenAt + settings.idleTimeoutMin * minute > now && expiresAt(session, settings) > now;
-}
-
 function webhookDestination(value, config) {
-  if (typeof value !== 'string' || value.length > 2048) return null;
-  const text = value.trim();
-  if (!text) return '';
-  let url;
-  try { url = new URL(text); } catch { return null; }
-  if (url.origin !== config.webhookOrigin || url.username || url.password || url.hash) return null;
-  return url.href;
+  const url = normalizeWebhookUrl(value);
+  return url === '' || url === config.webhookUrl ? url : null;
 }
 
 function validatePatch(body, config) {
@@ -69,9 +62,11 @@ function validatePatch(body, config) {
   if (Object.hasOwn(body, 'notifyWebhookUrl')) {
     const url = webhookDestination(body.notifyWebhookUrl, config);
     if (url !== null) patch.notifyWebhookUrl = url;
-    else fields.notifyWebhookUrl = '请输入服务器配置所允许的 HTTP 或 HTTPS 通知地址。';
+    else fields.notifyWebhookUrl = '请填写服务器配置允许的完整通知地址，或留空。';
   }
-  if (Object.keys(fields).length) throw new ApiError(422, 'validation', '请检查输入。', { fields });
+  if (Object.keys(fields).length) {
+    throw new ApiError(422, 'validation', fields.notifyWebhookUrl ?? '请检查输入。', { fields });
+  }
   return patch;
 }
 
@@ -105,25 +100,35 @@ export function createSettingsRoutes(runtime, requireAdmin) {
       requireAdmin(ctx);
       const patch = validatePatch(ctx.body, config);
       const now = clock();
-      const { settings, changed, expired, requireEnrollment } = store.update(state => {
+      const { settings, fields, changes, expired, requireEnrollment } = store.update(state => {
         const previous = settingsOf(state);
         Object.assign(state.settings, patch);
         const settings = settingsOf(state);
         const expired = [];
         state.sessions = state.sessions.filter(session => {
-          const live = sessionIsLive(session, previous, now) && sessionIsLive(session, settings, now);
+          const wasLive = runtime.identity.sessionIsLive(session, previous, now);
+          if (wasLive && session.id === ctx.session?.id) {
+            // 保存设置本身算活动，新上限仍可使会话到期。
+            session.lastSeenAt = Math.max(session.lastSeenAt, now);
+          }
+          const live = wasLive && runtime.identity.sessionIsLive(session, settings, now);
           if (!live) expired.push(session.id);
           return live;
         });
         const requireEnrollment = settings.requireTotp && !previous.requireTotp;
-        const changed = Object.keys(patch).filter(key => patch[key] !== previous[key]);
-        return { settings, changed, expired, requireEnrollment };
+        const fields = Object.keys(patch).filter(key => settings[key] !== previous[key]);
+        // 通知地址可能带私密路径或查询参数，只记录是否变更。
+        const changes = Object.fromEntries(fields.map(key => {
+          const change = key === 'notifyWebhookUrl' ? { changed: true } : { before: previous[key], after: settings[key] };
+          return [key, change];
+        }));
+        return { settings, fields, changes, expired, requireEnrollment };
       });
       for (const id of expired) runtime.active?.revokeSession(id);
       if (requireEnrollment) {
         for (const user of store.state.users) if (!user.totp) runtime.active?.revokeUser(user.id);
       }
-      if (changed.length) ctx.audit('settings.update', '修改系统设置', true, { fields: changed });
+      if (fields.length) ctx.audit('settings.update', '修改系统设置', true, { fields, changes });
       ctx.send(200, settings);
     },
     'POST /api/settings/test-webhook': async ctx => {
@@ -135,7 +140,7 @@ export function createSettingsRoutes(runtime, requireAdmin) {
       const host = isIP(config.host) === 6 ? `[${config.host}]` : config.host;
       ctx.send(200, {
         version: runtime.version, startedAt: runtime.startedAt, listen: `${host}:${config.port}`, https: ctx.https,
-        allowedTargets: config.allowedTargets.map(rule => rule.address), dataDir: config.dataDir,
+        allowedTargets: formatAllowedTargets(config.allowedTargets), dataDir: config.dataDir,
       });
     },
   };

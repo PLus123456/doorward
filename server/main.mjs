@@ -1,20 +1,41 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './config.mjs';
+import { logOperationalEvent, StartupError } from './ops-log.mjs';
 import { startServer } from './service.mjs';
 
 export { startServer };
 
 export async function run() {
-  const app = await startServer(loadConfig(process.argv[2]));
-  console.log(`控制台已启动：${app.origin}`);
-  const stop = () => app.close().catch(() => { process.exitCode = 1; });
-  process.once('SIGTERM',stop);
-  process.once('SIGINT',stop);
+  let config;
+  try {
+    config = loadConfig(process.argv[2]);
+  } catch (error) {
+    throw new StartupError('config_load', error);
+  }
+  const app = await startServer(config);
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    try {
+      await app.close();
+      logOperationalEvent('service.stop');
+    } catch (error) {
+      logOperationalEvent('service.stop_failed', { error });
+      process.exitCode = 1;
+    } finally {
+      process.removeListener('SIGTERM', stop);
+      process.removeListener('SIGINT', stop);
+    }
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
+  logOperationalEvent('service.start', { port: app.server.address()?.port });
 }
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  run().catch(() => {
-    console.error('服务未能启动，请检查配置、数据目录、主密钥和监听地址。');
+  run().catch(error => {
+    logOperationalEvent('service.start_failed', { error });
     process.exitCode = 1;
   });
 }

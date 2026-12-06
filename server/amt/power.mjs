@@ -25,14 +25,14 @@ function transitionValues(node, key) {
   return children(node, key).map((transition) => integer(value(transition))).filter((code) => code !== null);
 }
 
-export async function readPower(channel) {
+export async function readPower(channel, { powerOnly = false } = {}) {
   const associationClass = 'CIM_AssociatedPowerManagementService';
   let association = await optional(channel.get(associationClass));
-  if (field(association, 'PowerState') === null) {
+  if (!powerOnly && field(association, 'PowerState') === null) {
     const services = await optional(channel.enumerate(associationClass), []);
     association = services.find((service) => field(service, 'PowerState') !== null) ?? association;
   }
-  if (field(association, 'PowerState') === null) {
+  if (!powerOnly && field(association, 'PowerState') === null) {
     const services = await optional(channel.enumerate('CIM_ServiceAvailableToElement', [associationClass]), []);
     association = services.find((service) => field(service, 'PowerState') !== null) ?? association;
   }
@@ -42,11 +42,11 @@ export async function readPower(channel) {
     if (integer(field(os, 'OSPowerSavingState')) === 3) state = 'sleep';
   }
   let requestedStates = transitionValues(association, 'AvailableRequestedPowerStates');
-  if (!requestedStates.length) {
+  if (!powerOnly && !requestedStates.length) {
     const capabilities = await optional(channel.get('CIM_PowerManagementCapabilities'));
     requestedStates = transitionValues(capabilities, 'RequestedPowerStatesSupported');
   }
-  return { state, requestedStates: requestedStates.length ? requestedStates : basicTransitions, association };
+  return { state, requestedStates: requestedStates.length ? requestedStates : powerOnly ? undefined : basicTransitions, association };
 }
 
 export function availablePowerActions(state, capabilities, { mediaAvailable = false } = {}) {

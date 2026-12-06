@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path';
 import { digestAuthorization } from './digest.mjs';
 
 const maxBodyBytes = 2 * 1024 * 1024;
+const minWsmanTimeoutMs = 15_000;
 const storageEntryPath = /^\/amt-storage\/(?:[a-z\d_-][a-z\d_.-]{0,10}\/){2}[a-z\d_-][a-z\d_.-]{0,10}$/i;
 const messages = {
   device_unreachable: '连不上这台 AMT。',
@@ -18,6 +19,13 @@ export class AmtError extends Error {
     super(message);
     this.name = 'AmtError';
     this.code = code;
+  }
+}
+
+export class AmtTimeoutError extends AmtError {
+  constructor() {
+    super('device_unreachable');
+    this.name = 'AmtTimeoutError';
   }
 }
 
@@ -84,16 +92,27 @@ async function targetFor(resolveTarget) {
   return { host: target.host, port: target.port, tls: target.tls, socketPath: target.socketPath, username: target.username, password: target.password };
 }
 
-async function withDigest({ resolveTarget, body, timeoutMs = 3500, signal }, command) {
+async function requestBeforeDeadline(target, command, bytes, timeoutMs, signal, authorization) {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    return await request(target, command, bytes, requestSignal, authorization);
+  } catch (error) {
+    if (error.code === 'device_unreachable' && deadline.aborted && requestSignal.reason === deadline.reason) {
+      throw new AmtTimeoutError();
+    }
+    throw error;
+  }
+}
+
+async function withDigest({ resolveTarget, body, timeoutMs = minWsmanTimeoutMs, signal }, command) {
   if (!Buffer.isBuffer(body) && typeof body !== 'string') throw new AmtError('amt_error');
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
   if (bytes.length > maxBodyBytes) throw new AmtError('amt_error');
-  const deadline = AbortSignal.timeout(timeoutMs);
-  const requestSignal = signal ? AbortSignal.any([deadline, signal]) : deadline;
-  if (requestSignal.aborted) throw new AmtError('device_unreachable');
+  if (signal?.aborted) throw new AmtError('device_unreachable');
 
   const target = await targetFor(resolveTarget);
-  let reply = await request(target, command, bytes, requestSignal);
+  let reply = await requestBeforeDeadline(target, command, bytes, timeoutMs, signal);
   if (reply.status === 401) {
     let authorization;
     try {
@@ -105,15 +124,16 @@ async function withDigest({ resolveTarget, body, timeoutMs = 3500, signal }, com
     // 应答质询之前重新校验目标。配置在此期间变更时，由调用方发起新的操作。
     const current = await targetFor(resolveTarget);
     if (Object.keys(target).some((key) => target[key] !== current[key])) throw new AmtError('device_unreachable');
-    const authenticated = await request(current, command, bytes, requestSignal, authorization);
+    const authenticated = await requestBeforeDeadline(current, command, bytes, timeoutMs, signal, authorization);
     if (authenticated.status === 401) throw new AmtError('amt_auth_failed');
     reply = { ...authenticated, serverVersion: authenticated.serverVersion ?? reply.serverVersion };
   }
   return { status: reply.status, body: reply.body, serverVersion: reply.serverVersion };
 }
 
-export function requestWsman(options) {
-  return withDigest(options, { method: 'POST', path: '/wsman', contentType: 'application/soap+xml; charset=UTF-8' });
+export function requestWsman({ timeoutMs = minWsmanTimeoutMs, ...options }) {
+  return withDigest({ ...options, timeoutMs: Math.max(timeoutMs, minWsmanTimeoutMs) },
+    { method: 'POST', path: '/wsman', contentType: 'application/soap+xml; charset=UTF-8' });
 }
 
 export async function requestAmtStorage({ method, path, body = Buffer.alloc(0), ...options }) {

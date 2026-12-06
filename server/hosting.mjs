@@ -2,11 +2,11 @@ import { constants, readFileSync } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
-import { isIP } from 'node:net';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { ApiError } from './errors.mjs';
+import { normalizeAddress } from './targets.mjs';
 
 const appDist = fileURLToPath(new URL('../app/dist/', import.meta.url));
 const legacyDist = fileURLToPath(new URL('./dist/legacy/', import.meta.url));
@@ -39,7 +39,7 @@ const contentTypes = new Map([
 const noAppPage = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width, initial-scale=1">' +
   '<title>AMT 跳板机</title><main><h1>AMT 跳板机</h1>' +
-  '<p>服务已启动，工作台前端尚未构建。</p><p><a href="/sdk/demo/">打开 SDK 演示页</a></p>';
+  '<p>服务已启动，工作台前端尚未构建。</p>';
 const httpWarning = '现在是明文 HTTP：登录密码和远程画面在局域网里没有加密。';
 const warningCssPath = '/_amt-console/http-warning.css';
 const warningScriptPath = '/_amt-console/http-warning.js';
@@ -98,16 +98,6 @@ export function createTransport(config, callback) {
   return server;
 }
 
-function clientIp(address) {
-  if (isIP(address) !== 6) return address;
-  const normalized = new URL(`http://[${address}]`).hostname.slice(1, -1);
-  const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/.exec(normalized);
-  if (!mapped) return normalized;
-  const high = Number.parseInt(mapped[1], 16);
-  const low = Number.parseInt(mapped[2], 16);
-  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
-}
-
 export function transportContext(config, req) {
   const origin = new URL(config.origin);
   const hosts = req.headersDistinct.host ?? [];
@@ -118,20 +108,17 @@ export function transportContext(config, req) {
     throw new ApiError(403, 'forbidden', '请求主机与本站配置不符。');
   }
 
-  let ip = clientIp(req.socket.remoteAddress?.split('%')[0] ?? '');
+  const peer = normalizeAddress(req.socket.remoteAddress?.split('%')[0]) ?? '';
+  let ip = peer;
   let encrypted = req.socket.encrypted === true;
   if (config.trustProxy) {
     const proto = req.headersDistinct['x-forwarded-proto'] ?? [];
-    if (!['127.0.0.1', '::1'].includes(ip) || proto.length !== 1 || proto[0] !== 'https') {
+    if (!['127.0.0.1', '::1'].includes(peer) || proto.length !== 1 || proto[0] !== 'https') {
       throw new ApiError(403, 'forbidden', '请求必须经由本机 HTTPS 代理。');
     }
     const forwarded = req.headersDistinct['x-forwarded-for'];
-    if (forwarded) {
-      if (forwarded.length !== 1 || !isIP(forwarded[0]) || forwarded[0].includes('%')) {
-        throw new ApiError(422, 'validation', '代理来源地址无效。');
-      }
-      ip = clientIp(forwarded[0]);
-    }
+    // 代理必须覆盖此头。无法确定单个来源时，所有这类请求共享同一个来源。
+    ip = forwarded?.length === 1 ? normalizeAddress(forwarded[0]) ?? '' : '';
     encrypted = true;
   }
 
@@ -299,6 +286,7 @@ export async function serveStatic(ctx, runtime) {
     const warnHttp = req.headers['sec-fetch-dest'] !== 'iframe';
     return sendFile(ctx, config, config.legacyDist ?? legacyDist, filename, { legacy: true, warnHttp });
   }
+  if (config.mode !== 'demo' && /^\/sdk\/demo(?:\/|$)/i.test(path)) return false;
   if (path === '/sdk' || path.startsWith('/sdk/')) {
     if (path === '/sdk/demo') return redirect(ctx, config, '/sdk/demo/');
     const filename = path === '/sdk/demo/' ? 'demo/index.html' : path.slice('/sdk/'.length);
@@ -313,6 +301,7 @@ export async function serveStatic(ctx, runtime) {
     if (extname(path) || path === '/assets' || path.startsWith('/assets/')) return false;
   }
   if (await sendFile(ctx, config, root, 'index.html', options)) return true;
+  const demoLink = config.mode === 'demo' ? '<p><a href="/sdk/demo/">打开 SDK 演示页</a></p>' : '';
   const warning = https ? '' : `<p>${httpWarning}</p>`;
-  return sendBody(ctx, config, noAppPage + warning + '</main></html>', htmlType);
+  return sendBody(ctx, config, noAppPage + demoLink + warning + '</main></html>', htmlType);
 }

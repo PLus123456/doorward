@@ -39,6 +39,9 @@ function main() {
   }
   const result = verifyAudit(dataDir ? { dataDir, keyFile } : configuration(values.config));
   process.stdout.write(`审计校验通过，保留 ${result.records} 条记录，最新序号 ${result.lastSequence}。\n`);
+  if (result.anonymousRecords !== undefined) {
+    process.stdout.write(`匿名审计校验通过，保留 ${result.anonymousRecords} 条聚合记录，最新链序号 ${result.anonymousLastSequence}。\n`);
+  }
 }
 
 try {

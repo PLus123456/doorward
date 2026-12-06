@@ -6,6 +6,8 @@ import { openAudit } from './audit.mjs';
 import { createActiveRegistry } from './active.mjs';
 import { createIdentity } from './identity.mjs';
 import { ApiError } from './errors.mjs';
+import { recordDenial } from './audit-routing.mjs';
+import { StartupError } from './ops-log.mjs';
 
 const unauthenticated = () => new ApiError(401,'unauthenticated','请先登录。');
 const forbidden = () => new ApiError(403,'forbidden','当前账户没有权限。');
@@ -23,10 +25,12 @@ function equalToken(left, right) {
   const a = Buffer.from(left), b = Buffer.from(right);
   return a.length === b.length && timingSafeEqual(a,b);
 }
-function sameOrigin(ctx, strict) {
+function hasSameOrigin(ctx, strict) {
   const {origin, 'sec-fetch-site':site} = ctx.req.headers;
-  if (origin !== undefined ? origin !== ctx.origin : strict || site !== 'same-origin') throw csrf();
-  if (site === 'cross-site') throw csrf();
+  return site !== 'cross-site' && (origin !== undefined ? origin === ctx.origin : !strict && site === 'same-origin');
+}
+function sameOrigin(ctx, strict) {
+  if (!hasSameOrigin(ctx,strict)) throw csrf();
 }
 async function jsonBody(req, max) {
   const type = (req.headers['content-type'] ?? '').split(';')[0].toLowerCase().trim();
@@ -55,12 +59,12 @@ function reply(res, status, object) {
   res.end(JSON.stringify(object));
 }
 function accountPath(path) {
-  return path === '/api/session' || path === '/api/auth/logout' || path.startsWith('/api/account/');
+  return path === '/api/session' || path === '/api/session/touch' || path === '/api/auth/logout' || path.startsWith('/api/account/');
 }
 async function commonRoutes(ctx, runtime) {
   const {path,method,query,user} = ctx;
   if (method === 'GET' && path === '/api/audit') {
-    ctx.send(200,runtime.audit.query(query,user.role === 'admin' ? null : user.username));
+    ctx.send(200,runtime.audit.query(query,user.role === 'admin' ? null : {id:user.id, username:user.username}));
   } else if (method === 'GET' && path === '/api/audit/export.csv') {
     if (user.role !== 'admin') throw forbidden();
     const csv = runtime.audit.csv(query);
@@ -105,44 +109,59 @@ export async function launch(config, install = () => ({})) {
       } finally {
         for (const socket of sockets) socket.destroy();
         await stopped;
-        try { audit?.close(); } finally { store.close(); }
+        try { runtime?.identity?.close(); }
+        finally { try { audit?.close(); } finally { store.close(); } }
       }
     })();
     return closing;
   }
   try {
-    audit = openAudit(config,store);
+    try { audit = openAudit(config,store); } catch (error) { throw new StartupError('audit_open',error); }
     runtime = {config,store,audit,active:createActiveRegistry(),version:'1.0.0',startedAt:new Date().toISOString()};
     runtime.identity = createIdentity(runtime);
     function context(req, res) {
       const path = requestPath(req);
       const transport = transportContext(config,req);
       const ctx = {req,res,path,method:req.method,...transport,query:new URL(req.url,transport.origin).searchParams,
-        user:null,session:null,body:{},send:(status,data) => reply(res,status,data)};
-      ctx.audit = (type,summary,ok=true,details={},device=null) =>
-        audit.record({type,summary,ok,details,ip:ctx.ip,user:ctx.user?.username ?? null,
-          deviceId:device?.id ?? null,deviceName:device?.name ?? null});
+        user:null,session:null,body:{},send:(status,data) => {
+          if (status < 300 && ctx.session && !['GET','HEAD'].includes(ctx.method)) runtime.identity.touchSession(ctx.session.id);
+          return reply(res,status,data);
+        }};
+      ctx.audit = (type,summary,ok=true,details={},device=null) => {
+        const event = {type,summary,ok,details,ip:ctx.ip,user:ctx.user?.username ?? null,uid:ctx.user?.id ?? null,
+          deviceId:device?.id ?? null,deviceName:device?.name ?? null};
+        if (type === 'denied') return ctx.user ? audit.denial(event) : audit.anonymous(event);
+        return audit.record(event);
+      };
       return ctx;
     }
-    function denied(req, ctx, error) {
-      // URL、请求头和主体都可能含凭据，此处仅记录受控操作名与错误码。
-      audit.record({type:'denied',ok:false,summary:'请求遭到拒绝。',
-        ip:ctx?.ip ?? req.socket.remoteAddress ?? '',user:ctx?.user?.username ?? null,
-        details:{method:['POST','PATCH','DELETE','GET','HEAD'].includes(req.method) ? req.method : 'other',
-          error:error instanceof ApiError ? error.code : 'internal'}});
-    }
+    runtime.recordDenial = (ctx, error, options = {}) => {
+      if (!ctx) {
+        const req = options.req;
+        let path;
+        if (req) { try { path = requestPath(req); } catch {} }
+        ctx = {req, method:req?.method, path, ip:config.trustProxy ? '' : req?.socket.remoteAddress ?? ''};
+        if (req) {
+          // 拒绝未知升级入口时仍能关联合法会话。传输身份不可信时只归入匿名分区。
+          try { Object.assign(ctx,transportContext(config,req)); runtime.identity.authenticate(ctx); } catch {}
+        }
+      }
+      // 请求可能在校验 Origin 之前就被首次设置或路由守卫拒绝。
+      const untrustedOrigin = Boolean(ctx.user) && !hasSameOrigin(ctx,options.upgrade === true);
+      recordDenial(audit,ctx,error,{...options,untrustedOrigin});
+    };
     runtime.upgradeContext = async req => {
       let ctx;
       try {
         audit.assertWritable();
         ctx = context(req,null);
-        sameOrigin(ctx,true);
         await runtime.identity.authenticate(ctx);
+        sameOrigin(ctx,true);
         requireReady(ctx);
         return ctx;
-      } catch (error) { denied(req,ctx,error); throw error; }
+      } catch (error) { runtime.recordDenial(ctx,error,{upgrade:true,req}); throw error; }
     };
-    features = await install(runtime);
+    try { features = await install(runtime); } catch (error) { throw new StartupError('service_setup',error); }
     async function dispatch(req,res) {
       let ctx;
       try {
@@ -150,7 +169,10 @@ export async function launch(config, install = () => ({})) {
         ctx = context(req,res);
         setHeaders(res,{https:ctx.https,legacy:false});
         const {path,method} = ctx;
-        if (path === '/healthz' && method === 'GET') return ctx.send(200,{ok:true});
+        if (path === '/healthz' && method === 'GET') {
+          try { audit.assertWritable(); } catch { return ctx.send(503,{ok:false}); }
+          return ctx.send(200,{ok:true});
+        }
         const api = path === '/api' || path.startsWith('/api/');
         const legacy = path === '/legacy' || path.startsWith('/legacy/');
         if (api || legacy) {
@@ -184,7 +206,7 @@ export async function launch(config, install = () => ({})) {
         throw missing();
       } catch (e) {
         const safe = e instanceof ApiError ? e : new ApiError(500,'internal','服务器未能完成请求。');
-        try { denied(req,ctx,safe); } catch {
+        try { runtime.recordDenial(ctx,safe,{req}); } catch {
           if (!res.headersSent) return reply(res,503,{error:'internal',message:'操作记录暂时无法写入。'});
         }
         if (res.headersSent) return res.destroy();
@@ -193,14 +215,16 @@ export async function launch(config, install = () => ({})) {
         reply(res,safe.status,{error:safe.code,message:safe.message,...safe.extra});
       }
     }
-    server = createTransport(config,(req,res) => {
-      dispatch(req,res).catch(() => res.destroy());
-    });
+    try {
+      server = createTransport(config,(req,res) => {
+        dispatch(req,res).catch(() => res.destroy());
+      });
+    } catch (error) { throw new StartupError('transport_config',error); }
     server.on('connection', socket => { sockets.add(socket); socket.once('close',() => sockets.delete(socket)); });
     server.on('upgrade',(req,socket,head) => {
       if (features.upgrade) Promise.resolve(features.upgrade(req,socket,head)).catch(() => socket.destroy());
       else {
-        try { denied(req,null,unauthenticated()); } finally { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); }
+        try { runtime.recordDenial(null,unauthenticated(),{req,upgrade:true}); } finally { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); }
       }
     });
     await new Promise((resolve,reject) => {

@@ -102,7 +102,7 @@ test('明文需显式启用，直接连接依据固定 Host 与对端地址', as
   })).status, 403);
 });
 
-test('可信代理只接受回环连接的单值 HTTPS 声明和可验证来源地址', async t => {
+test('可信代理只接受回环连接的单值 HTTPS 声明', async t => {
   const origin = 'https://console.example';
   const config = { allowHttp: false, trustProxy: true, origin };
   assert.throws(() => createTransport({ ...config, host: '0.0.0.0' }), /只监听回环地址/);
@@ -122,9 +122,28 @@ test('可信代理只接受回环连接的单值 HTTPS 声明和可验证来源�
   assert.equal((await request('/transport', {
     headers: ['Host', 'console.example', 'X-Forwarded-Proto', 'https', 'X-Forwarded-Proto', 'https'],
   })).status, 403);
-  assert.equal((await request('/transport', {
-    headers: { ...headers, 'X-Forwarded-For': '192.0.2.10, 192.0.2.20' },
-  })).status, 422);
+});
+
+test('反向代理区分单值 IP，无法验证的地址共享同一来源', async t => {
+  const origin = 'https://console.example';
+  const request = await listen(t, { allowHttp: false, trustProxy: true, origin });
+  const headers = { Host: 'console.example', 'X-Forwarded-Proto': 'https' };
+  const first = await request('/transport', { headers: { ...headers, 'X-Forwarded-For': '192.0.2.10' } });
+  const second = await request('/transport', { headers: { ...headers, 'X-Forwarded-For': '::ffff:192.0.2.20' } });
+  assert.equal(JSON.parse(first.body).ip, '192.0.2.10');
+  assert.equal(JSON.parse(second.body).ip, '192.0.2.20');
+  for (const candidate of [
+    headers,
+    { ...headers, 'X-Forwarded-For': 'invalid' },
+    { ...headers, 'X-Forwarded-For': '192.0.2.10, 192.0.2.20' },
+    { ...headers, 'X-Forwarded-For': 'fe80::1%some-zone' },
+    ['Host', 'console.example', 'X-Forwarded-Proto', 'https', 'X-Forwarded-For', '192.0.2.10',
+      'X-Forwarded-For', '192.0.2.10'],
+  ]) {
+    const response = await request('/transport', { headers: candidate });
+    assert.equal(response.status, 200);
+    assert.deepEqual(JSON.parse(response.body), { origin, https: true, ip: '' });
+  }
 });
 
 test('直接 TLS 加载临时证书并发送 HSTS', async t => {
@@ -161,7 +180,6 @@ test('前端静态文件和页面回退保留严格 CSP，只发布公开构建�
     fixtureFile(appDist, '.private.json', 'hidden fixture'),
     fixtureFile(dataDir, 'store.json', 'state fixture'),
     fixtureFile(legacyDist, 'index.html', legacyPage),
-    fixtureFile(sdkRoot, 'demo/index.html', 'SDK demo'),
     fixtureFile(sdkRoot, 'index.js', 'export default {}'),
     fixtureFile(sdkRoot, 'private.js', 'private SDK fixture'),
   ]);
@@ -189,13 +207,43 @@ test('前端静态文件和页面回退保留严格 CSP，只发布公开构建�
   assert.equal(head.status, 200);
   assert.equal(head.body, '');
   assert.equal(head.headers['content-length'], String(Buffer.byteLength('console.log(1)')));
-  assert.equal((await request('/sdk/demo?device=dev-1')).headers.location, '/sdk/demo/?device=dev-1');
-  assert.equal((await request('/sdk/demo/')).body, 'SDK demo');
   assert.equal((await request('/sdk/index.js')).body, 'export default {}');
   for (const url of ['/api/missing', '/assets/absent.js', '/.private.json', '/state/store.json', '/outside.json',
     '/webrelay.ashx', '/legacy/', '/sdk/private.js']) {
     assert.equal((await request(url)).status, 404, url);
   }
+});
+
+test('演示页以及资源只在演示模式开放', async t => {
+  const directory = await tempDir(t);
+  const sdkRoot = join(directory, 'sdk');
+  await Promise.all([
+    fixtureFile(sdkRoot, 'demo/index.html', 'SDK demo'),
+    fixtureFile(sdkRoot, 'demo/demo.js', 'export default {}'),
+    fixtureFile(sdkRoot, 'demo/style.css', 'body { margin: 0 }'),
+  ]);
+  const config = { appDist: join(directory, 'missing'), sdkRoot };
+  const production = await listen(t, { ...config, mode: 'production' });
+  for (const path of [
+    '/sdk/demo', '/sdk/demo/', '/sdk/demo/index.html', '/sdk/demo/demo.js', '/sdk/demo/style.css',
+    '/sdk/%64emo/', '/SDK/Demo/',
+  ]) {
+    const response = await production(path);
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.location, undefined);
+  }
+  assert.equal((await production('/sdk/demo/index.html', { method: 'HEAD' })).status, 404);
+  assert.doesNotMatch((await production('/')).body, /sdk\/demo/);
+
+  const demo = await listen(t, { ...config, mode: 'demo' });
+  assert.match((await demo('/')).body, /href="\/sdk\/demo\/"/);
+  const redirect = await demo('/sdk/demo?device=dev-1');
+  assert.equal(redirect.status, 308);
+  assert.equal(redirect.headers.location, '/sdk/demo/?device=dev-1');
+  assert.equal((await demo('/sdk/demo/')).body, 'SDK demo');
+  assert.equal((await demo('/sdk/demo/index.html')).body, 'SDK demo');
+  assert.equal((await demo('/sdk/demo/demo.js')).status, 200);
+  assert.equal((await demo('/sdk/demo/style.css')).status, 200);
 });
 
 test('未构建前端显示提示，只有管理员能取高级控制台产物', async t => {

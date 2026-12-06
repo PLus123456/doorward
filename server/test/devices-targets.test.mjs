@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createTargetPolicy, normalizeAddress } from '../targets.mjs';
+import { createTargetPolicy, formatAllowedTargets, normalizeAddress } from '../targets.mjs';
 
 const denied = { status: 422, code: 'host_not_allowed' };
+
+test('系统展示保留每条地址的端口，IPv6 地址和网段有明确的边界', () => {
+  const rules = [
+    { address: '192.0.2.10', ports: [16992, 16994, 16992] },
+    { address: '192.0.2.0/24', ports: [16992] },
+    { address: '2001:db8::1', ports: [16993] },
+    { address: '2001:db8::/48', ports: [16995, 16993] },
+  ];
+  assert.deepEqual(formatAllowedTargets(rules), [
+    '192.0.2.10:16992,16994', '192.0.2.0/24:16992',
+    '[2001:db8::1]:16993', '[2001:db8::/48]:16995,16993',
+  ]);
+  assert.deepEqual(rules[0].ports, [16992, 16994, 16992]);
+});
 
 test('目标只允许明确登记的 IP 或 CIDR 端口，IPv6 同址写法合并', () => {
   const policy = createTargetPolicy({

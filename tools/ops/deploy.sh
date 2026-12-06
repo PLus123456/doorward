@@ -28,7 +28,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/amt-console-deploy.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
 stage=$work/payload
-mkdir -p "$stage/server/dist" "$stage/tools/ops"
+mkdir -p "$stage/server/dist" "$stage/tools/ops" "$stage/sdk"
 cp "$source_dir"/server/*.mjs "$source_dir"/server/package{,-lock}.json "$stage/server/"
 for module in amt relay; do
     if [[ -d "$source_dir/server/$module" ]]; then
@@ -42,7 +42,7 @@ node --input-type=module -e '
     const { buildLegacy } = await import(pathToFileURL(process.argv[2]));
     await buildLegacy({ output: process.argv[3] });
 ' build-ops "$source_dir/tools/build-legacy.mjs" "$stage/server/dist/legacy"
-cp -R "$source_dir/sdk" "$stage/"
+cp -R "$source_dir"/sdk/*.js "$source_dir"/sdk/{index.d.ts,LICENSE,package.json,vendored} "$stage/sdk/"
 if [[ -f "$source_dir/app/dist/index.html" ]]; then
     mkdir "$stage/app"
     cp -R "$source_dir/app/dist" "$stage/app/"

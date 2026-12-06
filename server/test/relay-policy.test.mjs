@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { checkSoapRequest, containsPassword, parseAdvancedMessage } from '../relay/advanced.mjs';
+import { runInNewContext } from 'node:vm';
+import { advancedOperationSucceeded, checkDestructivePolicy, checkSoapRequest, containsPassword, parseAdvancedMessage } from '../relay/advanced.mjs';
+import { soapDocument } from '../amt/soap.mjs';
 
 const addressing = 'http://schemas.xmlsoap.org/ws/2004/08/addressing';
 const transfer = 'http://schemas.xmlsoap.org/ws/2004/09/transfer';
 const intel = 'http://intel.com/wbem/wscim/1/amt-schema/1/';
 const cim = 'http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/';
+const enumeration = 'http://schemas.xmlsoap.org/ws/2004/09/enumeration';
 
 function envelope(resource, action, body = '', extra = '', to = '/wsman') {
   return `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd" xmlns:a="${addressing}"><s:Header><a:Action>${action}</a:Action><a:To>${to}</a:To><w:ResourceURI>${resource}</w:ResourceURI>${extra}</s:Header><s:Body>${body}</s:Body></s:Envelope>`;
@@ -35,25 +39,67 @@ test('高级 SOAP 仅接受合法目标、命名空间及匹配的动作和主�
   }
 });
 
-test('高级 SOAP 默认拦截取消配置和擦除设置，允许普通启动项和显式清除擦除标志', () => {
-  const resource = `${intel}AMT_SetupAndConfigurationService`;
-  const boot = `${cim}CIM_BootConfigSetting`;
-  const forbidden = [
-    envelope(resource, `${resource}/Unprovision`, `<Unprovision_INPUT xmlns="${resource}"/>`),
-    envelope(resource, `${resource}/PartialUnprovision`, `<PartialUnprovision_INPUT xmlns="${resource}"/>`),
-    writeBoot('<SecureErase>&#49;</SecureErase>'),
-    writeBoot('<PlatformErase><![CDATA[true]]></PlatformErase>'),
-    writeBoot('<UefiBootNumberOfParams>3</UefiBootNumberOfParams>'),
-    writeBoot('<ConfigurationDataReset>true</ConfigurationDataReset>'),
-    envelope(boot, `${boot}/ChangeBootOrder`, `<ChangeBootOrder_INPUT xmlns="${boot}"><Source><w:Selector Name="InstanceID">Remote Platform Erase</w:Selector></Source></ChangeBootOrder_INPUT>`),
-  ];
-  for (const request of forbidden) {
-    assert.throws(() => checkSoapRequest(request), { code: 'destructive_operation' });
-    assert.doesNotThrow(() => checkSoapRequest(request, true));
+test('高级 SOAP 读取动作只接受各自定义的字段', () => {
+  const resource = `${intel}AMT_GeneralSettings`;
+  const read = (method, fields) => envelope(resource, `${enumeration}/${method}`, `<${method} xmlns="${enumeration}">${fields}</${method}>`);
+  for (const [method, fields] of [['Enumerate', ''], ['Pull', '<EnumerationContext>fixture</EnumerationContext><MaxElements>30</MaxElements>'],
+    ['Release', '<EnumerationContext>fixture</EnumerationContext>']]) {
+    assert.deepEqual(checkSoapRequest(read(method, fields)).operation, { object: 'AMT_GeneralSettings', method, write: false });
+    assert.throws(() => checkSoapRequest(read(method, `${fields}<ExtraRecord/>`)), { code: 'validation' });
   }
-  assert.doesNotThrow(() => checkSoapRequest(writeBoot('<UseSOL>true</UseSOL><SecureErase>false</SecureErase><PlatformErase>0</PlatformErase>')));
-  assert.doesNotThrow(() => checkSoapRequest(envelope(resource, `${resource}/GetUnprovisionBlockingComponents`,
-    `<GetUnprovisionBlockingComponents_INPUT xmlns="${resource}"/>`)));
+  assert.throws(() => checkSoapRequest(read('Pull', '')), { code: 'validation' });
+  assert.throws(() => checkSoapRequest(read('Release', '<EnumerationContext>fixture</EnumerationContext><MaxElements>1</MaxElements>')), { code: 'validation' });
+});
+
+test('固件危险写入策略检查方法和解析后的数据', () => {
+  const forbidden = { code: 'destructive_operation' };
+  for (const method of ['Unprovision', 'PartialUnprovision', 'ResetFlashWearOutProtection']) {
+    assert.throws(() => checkDestructivePolicy('AMT_SetupAndConfigurationService', method), forbidden);
+  }
+  for (const name of ['SecureErase', 'PlatformErase', 'UefiBootNumberOfParams', 'ConfigurationDataReset', 'UserPasswordBypass']) {
+    const field = { name, text: '1', attributes: [], children: [] };
+    assert.throws(() => checkDestructivePolicy('AMT_BootSettingData', 'Put', [field]), forbidden);
+    assert.doesNotThrow(() => checkDestructivePolicy('AMT_BootSettingData', 'Put', [{ ...field, text: '0' }]));
+  }
+  assert.doesNotThrow(() => checkSoapRequest(writeBoot('<UseSOL>true</UseSOL><BIOSSetup>true</BIOSSetup>')));
+  assert.doesNotThrow(() => checkDestructivePolicy('AMT_SetupAndConfigurationService', 'GetUnprovisionBlockingComponents'));
+});
+
+test('原版客户端生成的合法读取和配置请求通过策略检查', () => {
+  const samples = [];
+  const context = {
+    CreateWsmanComm: () => ({ PerformAjax: (source) => samples.push(source) }),
+  };
+  const original = readFileSync(new URL('../../web/amt-wsman-0.2.0.js', import.meta.url), 'latin1');
+  runInNewContext(original, context, { timeout: 500 });
+  const wsman = context.WsmanStackCreateService();
+  const resource = `${intel}AMT_8021XProfile`;
+  wsman.ExecGet(resource);
+  wsman.ExecEnum(resource);
+  wsman.ExecPull(resource, 'fixture');
+  wsman.ExecPut(resource, { ElementName: 'Configured profile' });
+  wsman.ExecSubscribe(`${cim}CIM_FilterCollection`, 'Push', 'http://example.invalid/', undefined, undefined, undefined,
+    { InstanceID: 'Fixture' }, 'context', 'fixture', randomBytes(16).toString('hex'));
+  wsman.ExecUnSubscribe(`${cim}CIM_FilterCollectionSubscription`);
+  assert.deepEqual(samples.map((sample) => checkSoapRequest(sample).operation.method), ['Get', 'Enumerate', 'Pull', 'Put', 'Subscribe', 'Unsubscribe']);
+});
+
+test('高级审计分类只返回已知协议标识与固件操作结果', () => {
+  const readResource = `${intel}AMT_AuditLog`;
+  assert.deepEqual(checkSoapRequest(envelope(readResource, `${readResource}/ReadRecords`, `<ReadRecords_INPUT xmlns="${readResource}"/>`)).operation,
+    { object: 'AMT_AuditLog', method: 'ReadRecords', write: false });
+  const resource = `${cim}CIM_PowerManagementService`;
+  const request = checkSoapRequest(envelope(resource, `${resource}/RequestPowerStateChange`, `<RequestPowerStateChange_INPUT xmlns="${resource}"/>`));
+  assert.deepEqual(request.operation, { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', write: true });
+  const result = (returnValue) => Buffer.from(soapDocument('',
+    `<r:RequestPowerStateChange_OUTPUT xmlns:r="${resource}"><r:ReturnValue>${returnValue}</r:ReturnValue></r:RequestPowerStateChange_OUTPUT>`));
+  assert.equal(advancedOperationSucceeded(request, { status: 200, body: result(0) }), true);
+  assert.equal(advancedOperationSucceeded(request, { status: 200, body: result(1) }), false);
+  assert.equal(advancedOperationSucceeded(request, { status: 200, body: Buffer.alloc(0) }), false);
+  assert.equal(advancedOperationSucceeded(request, { status: 504, body: Buffer.alloc(0) }), false);
+  const extension = `${intel}AMT_ExampleExtension`;
+  assert.deepEqual(checkSoapRequest(envelope(extension, `${extension}/ExampleMethod`, `<ExampleMethod_INPUT xmlns="${extension}"/>`)).operation,
+    { object: 'WS-Man', method: 'Invoke', write: true });
 });
 
 test('高级存储命令只允许 AMT 固定目录下的文件，上传和续传有限额', () => {

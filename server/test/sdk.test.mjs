@@ -6,14 +6,18 @@ import sdk, { amtSdk } from '../../sdk/index.js';
 
 const encode = text => Buffer.from(text);
 
-function browser(t, { ticketStatus = 200 } = {}) {
+function browser(t, { ticketStatus = 200, sessionStatuses = [200] } = {}) {
   const requests = [];
   const sockets = [];
+  let sessionIndex = 0;
   const values = {
     location: new URL('https://amt.example.invalid/sdk/demo/'),
     async fetch(path, options) {
       requests.push([path, options]);
-      if (path === '/api/session') return Response.json({ csrfToken: 'fixture-csrf' });
+      if (path === '/api/session') {
+        const status = sessionStatuses[sessionIndex++] ?? 200;
+        return Response.json({ csrfToken: 'fixture-csrf', user: { role: 'operator' } }, { status });
+      }
       assert.equal(path, '/api/stream-tickets');
       return ticketStatus === 200
         ? Response.json({ ticket: 'opaque-fixture-ticket' })
@@ -25,7 +29,7 @@ function browser(t, { ticketStatus = 200 } = {}) {
       sent = [];
       constructor(url) { this.url = url; sockets.push(this); }
       send(payload) { this.sent.push(typeof payload === 'string' ? payload : Buffer.from(payload)); }
-      close() { this.readyState = 3; }
+      close(code) { this.readyState = 3; this.closeCode = code; }
       serverSend(value) {
         const data = typeof value === 'string' ? value : Uint8Array.from(value).buffer;
         this.onmessage?.({ data });
@@ -245,6 +249,7 @@ test('desktop input stays on its canvas, releases held input, and obeys view-onl
   await setTimeout(40);
   assert.equal(socket.sent.at(-1).readUInt32BE(4), 90);
   desktop.close();
+  assert.equal(socket.closeCode, 1000);
   assert.equal(canvas.event('keydown', { key: 'a', code: 'KeyA' }).defaultPrevented, false);
 });
 
@@ -275,6 +280,7 @@ test('serial terminal renders split ANSI sequences and confines keyboard events 
   view.event('keydown', { key: 'x' });
   assert.equal(socket.sent.at(-1).toString(), 'x');
   terminal.close();
+  assert.equal(socket.closeCode, 1000);
   assert.equal(container.childElementCount, 0);
   assert.equal(view.event('keydown', { key: 'a' }).defaultPrevented, false);
 });
@@ -350,4 +356,31 @@ test('ticket rejection and closing early do not leave a socket or a live subscri
   assert.equal(second.state, 'closed');
   assert.equal(mock.sockets.length, 0);
   assert.equal(mock.requests.length, 2);
+});
+
+test('SDK reports busy when a competing stream claims capacity during upgrade', async t => {
+  const mock = browser(t);
+  const desktop = sdk.openDesktop({ deviceId: 'busy-race', canvas: new Canvas() });
+  t.after(desktop.close);
+  const socket = await mock.socket();
+  socket.serverClose(4409, '这项功能正在使用中。');
+  let result;
+  desktop.onState((state, info) => {
+    result = [state, info?.reason];
+  })();
+  assert.deepEqual(result, ['closed', 'busy']);
+  assert.equal(mock.requests.length, 2);
+});
+
+test('SDK classifies a session expiring during upgrade without requesting another ticket', async t => {
+  const mock = browser(t, { sessionStatuses: [200, 401] });
+  const terminal = sdk.openTerminal({ deviceId: 'expired-race', container: new Element() });
+  t.after(terminal.close);
+  const states = [];
+  terminal.onState((state, info) => states.push([state, info?.reason]));
+  const socket = await mock.socket();
+  socket.serverClose(1006);
+  await setImmediate();
+  assert.deepEqual(states.at(-1), ['closed', 'denied']);
+  assert.deepEqual(mock.requests.map(([path]) => path), ['/api/session', '/api/stream-tickets', '/api/session']);
 });

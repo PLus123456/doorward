@@ -13,7 +13,9 @@ const consentModes = { none: 0, kvm: 1, all: 0xFFFFFFFF };
 const filePath = /^\/amt-storage\/(?:[a-z\d_-][a-z\d_.-]{0,10}\/){2}[a-z\d_-][a-z\d_.-]{0,10}$/i;
 
 const platform = {
-  AMT_GeneralSettings: { HostName: 'demo-workstation', DomainName: '' },
+  AMT_GeneralSettings: {
+    HostName: 'demo-workstation', DomainName: '', PingResponseEnabled: true, RmcpPingResponseEnabled: true,
+  },
   AMT_RedirectionService: { ListenerEnabled: true, EnabledState: 32771 },
   CIM_KVMRedirectionSAP: { EnabledState: 2, RequestedState: 2 },
   IPS_HostBasedSetupService: { CurrentControlMode: 2 },
@@ -113,6 +115,8 @@ export async function startFakeAmt({
   }
   let power = initialPowerState;
   let powerTimer;
+  let requests = 0;
+  let credentialChecks = 0;
   let optInState = 0;
   let boot = { InstanceID: 'Intel(r) AMT: Boot Setting Data', ElementName: 'Intel(r) AMT Boot Setting Data', BIOSSetup: false, UseIDER: false };
   let bootSource = false;
@@ -134,7 +138,7 @@ export async function startFakeAmt({
     if (!auth || auth.username !== username || auth.realm !== realm || auth.uri !== request.url || auth.qop !== 'auth-int' ||
       auth.nc !== '00000001' || !/^[a-f\d]{32}$/i.test(auth.cnonce ?? '') || !/^[a-f\d]{32}$/i.test(auth.response ?? '')) return false;
     const expiresAt = nonces.get(auth.nonce);
-    if (!expiresAt || expiresAt < Date.now()) return false;
+    if (!expiresAt || expiresAt < performance.now()) return false;
     nonces.delete(auth.nonce);
     const response = digestResponse({ ...auth, username, password, algorithm: 'MD5', method: request.method, body: bytes });
     return timingSafeEqual(Buffer.from(auth.response, 'hex'), Buffer.from(response, 'hex'));
@@ -143,7 +147,7 @@ export async function startFakeAmt({
   function challenge(response) {
     const nonce = randomBytes(18).toString('hex');
     while (nonces.size >= 256) nonces.delete(nonces.keys().next().value);
-    nonces.set(nonce, Date.now() + 60_000);
+    nonces.set(nonce, performance.now() + 60_000);
     response.writeHead(401, { 'WWW-Authenticate': `Digest realm="${realm}", nonce="${nonce}", algorithm=MD5, qop="auth,auth-int"` });
     response.end();
   }
@@ -313,7 +317,9 @@ export async function startFakeAmt({
       const managed = request.method === 'POST' && request.url === '/wsman';
       const stored = request.url?.startsWith('/amt-storage/');
       if (!managed && !stored) return response.writeHead(404).end();
+      requests++;
       const bytes = await readBody(request, 2 * 1024 * 1024);
+      if (request.headers.authorization) credentialChecks++;
       if (!authorized(request, bytes)) return challenge(response);
       return managed ? wsman(response, bytes) : storage(request, response, bytes);
     } catch {
@@ -340,5 +346,13 @@ export async function startFakeAmt({
     await close();
     throw error;
   }
-  return { socketPath, close };
+  return {
+    socketPath,
+    close,
+    stats: () => ({ requests, credentialChecks }),
+    setPassword(value) {
+      if (typeof value !== 'string' || !value) throw new TypeError('请设置假 AMT 凭据。');
+      password = value;
+    },
+  };
 }

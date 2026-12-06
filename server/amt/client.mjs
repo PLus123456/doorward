@@ -109,7 +109,7 @@ async function readDeviceOverview(channel, general) {
 }
 
 export class AmtClient {
-  constructor({ resolveTarget, timeoutMs = 3500 }) {
+  constructor({ resolveTarget, timeoutMs }) {
     this.resolveTarget = resolveTarget;
     this.timeoutMs = timeoutMs;
   }
@@ -118,18 +118,18 @@ export class AmtClient {
     return new Wsman({
       resolveTarget: () => this.resolveTarget(device, 'wsman'),
       timeoutMs: this.timeoutMs,
-      signal: AbortSignal.timeout(20_000),
+      operationDeadline: Date.now() + 60_000,
     });
   }
 
   async probe(device, { powerOnly = false } = {}) {
     const channel = this.#channel(device);
-    const power = await readPower(channel);
+    const power = await readPower(channel, { powerOnly });
     const status = {
       reachable: true, powerState: power.state, amtVersion: channel.serverVersion,
       powerCapabilities: { requestedStates: power.requestedStates },
     };
-    if (powerOnly && power.association) return status;
+    if (powerOnly) return status;
 
     const general = await optional(channel.get('AMT_GeneralSettings'));
     if (!general && !power.association) throw new AmtError('amt_error');

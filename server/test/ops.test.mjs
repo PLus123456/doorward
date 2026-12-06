@@ -141,6 +141,17 @@ test('验收 16 · 备份和恢复后重新验证账号、确认设备并用原�
   const oldCookie = before.cookie();
   const connection = { csrf: session.csrfToken };
   assert.equal((await (await before.call('POST', `/api/devices/${device.id}/test`, connection)).json()).ok, true);
+  const earlier = Date.now() - 60_000;
+  const clock = t.mock.method(Date, 'now', () => earlier);
+  try {
+    app.runtime.audit.anonymous({ type: 'denied', ip: '192.0.2.20', summary: '演练时的匿名拒绝。',
+      details: { route: 'GET /api/devices/:id', error: 'unauthenticated' } });
+  } finally {
+    clock.mock.restore();
+  }
+  const anonymous = await fetch(`${app.origin}/api/devices`);
+  assert.equal(anonymous.status, 401);
+  await anonymous.json();
   await assert.rejects(command('backup', dataDir, archive, keyFile), { code: 1 });
 
   await app.close();
@@ -170,7 +181,9 @@ test('验收 16 · 备份和恢复后重新验证账号、确认设备并用原�
   assert.equal((await lstat(restoreDir)).mode & 0o777, 0o700);
   const restored = await readdir(restoreDir);
   assert.ok(restored.includes('state.json') && restored.includes('audit-checkpoint.json'));
-  assert.ok(restored.every(name => name === 'state.json' || name === 'audit-checkpoint.json' || /^audit\.\d{16}\.jsonl$/.test(name)));
+  assert.ok(restored.includes('audit-anon-checkpoint.json'));
+  assert.ok(restored.some(name => /^audit-anon\.\d{16}\.jsonl$/.test(name)));
+  assert.ok(restored.every(name => name === 'state.json' || /^audit(?:-anon)?(?:-checkpoint\.json|\.\d{16}\.jsonl)$/.test(name)));
   await assert.rejects(command('restore', archive, restoreDir, keyFile), { code: 1 });
   app = await startServer(parseConfig({ ...runtimeConfig, dataDir: restoreDir }));
   const after = consoleClient(app.origin);
@@ -188,4 +201,6 @@ test('验收 16 · 备份和恢复后重新验证账号、确认设备并用原�
   assert.equal((await result.json()).ok, true);
   const records = await (await after.call('GET', '/api/audit')).json();
   assert.ok(records.items.some(record => record.type === 'device.create' && record.deviceId === device.id));
+  assert.ok(records.items.some(record => record.type === 'denied' && record.details.route === 'GET /api/devices'));
+  assert.ok(records.items.some(record => record.type === 'denied' && record.details.route === 'GET /api/devices/:id'));
 });

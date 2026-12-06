@@ -44,6 +44,7 @@ test('真实 HTTP 入口执行认证、来源、CSRF、首次设置、会话更�
   const before = cookies();
   const info = await (await call('GET','/api/session')).json();
   assert.equal(info.user.mustEnrollTotp,true);
+  assert.equal((await call('POST','/api/devices',{origin:'https://other.invalid',csrf:info.csrfToken})).status,403);
   assert.equal((await call('GET','/api/audit')).status,403);
   assert.equal((await call('POST','/api/account/totp/setup')).status,403);
   const setup = await (await call('POST','/api/account/totp/setup',{csrf:info.csrfToken})).json();
@@ -55,7 +56,11 @@ test('真实 HTTP 入口执行认证、来源、CSRF、首次设置、会话更�
   assert.equal((await call('GET','/api/session',{cookie:before})).status,401);
   const current = await (await call('GET','/api/session')).json();
   const records = await (await call('GET','/api/audit')).json();
-  assert.ok(records.items.some(r=>r.type === 'denied'));
+  assert.ok(records.items.some(r=>r.type === 'denied' && r.user === account.username &&
+    r.details.route === 'POST /api/account/totp/setup' && r.details.error === 'csrf'));
+  assert.ok(records.items.some(r=>r.type === 'denied' && r.user === null && r.details.account === account.username &&
+    r.details.route === 'POST /api/devices' && r.details.error === 'setup_required'));
+  assert.ok(records.items.every(r=>r.type !== 'denied' || r.details.route !== 'GET /api/session'));
   assert.ok(records.items.some(r=>r.type === 'login.ok'));
   const next = randomBytes(24).toString('base64url');
   const old = cookies();

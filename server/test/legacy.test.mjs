@@ -7,8 +7,8 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
 import { buildLegacy } from '../../tools/build-legacy.mjs';
-import { selectFeatures } from '../../tools/legacy/compiler.mjs';
-import { dispatchLegacyAction } from '../../tools/legacy/events.mjs';
+import { compileLegacy, selectFeatures } from '../../tools/legacy/compiler.mjs';
+import { dispatchLegacyAction, trackLegacyActivity } from '../../tools/legacy/events.mjs';
 import { createLegacyComm, legacyFrame, parseStorageListing } from '../../tools/legacy/transport.mjs';
 import { LEGACY_PANELS, parseLegacyRequest } from '../legacy-request.mjs';
 
@@ -126,6 +126,42 @@ test('高级参数要求已登记设备格式和固定面板，拒绝旧地址�
   }
 });
 
+test('高级网络面板区分四种 Ping 响应状态，缺字段时显示未读到状态', async () => {
+  const { script } = compileLegacy(await readFile(new URL('../../web/index.html', import.meta.url), 'utf8'));
+  const cells = new Map();
+  const context = {
+    document: { currentScript: { src: '/legacy/assets/fixture/legacy-console.js' } },
+    legacyPage: { eventPrefix: 'fixture:' },
+    Q: () => ({}),
+    QH: (id, html) => cells.set(id, html),
+  };
+  runInNewContext(script, context);
+  context.fullscreenonly = false;
+  context.amtFirstPull = 4;
+  context.xxAccountAdminName = 'fixture';
+  context.amtsysstate = {
+    AMT_GeneralSettings: { response: {} },
+    AMT_EthernetPortSettings: { responses: [{ IPAddress: '192.0.2.20', MACAddress: '02-00-00-00-00-20' }] },
+  };
+
+  const expectedLabels = [
+    [false, false, 'Disabled'], [1, 0, 'ICMP response'],
+    [false, true, 'RMCP response'], [true, 1, 'ICMP & RMCP response'],
+    [undefined, undefined, '未读到状态'], [undefined, false, '未读到状态'], [true, undefined, '未读到状态'],
+    [null, true, '未读到状态'], [2, false, '未读到状态'],
+  ];
+  for (const [icmp, rmcp, label] of expectedLabels) {
+    context.amtsysstate.AMT_GeneralSettings.response = {
+      ...(icmp === undefined ? {} : { PingResponseEnabled: icmp }),
+      ...(rmcp === undefined ? {} : { RmcpPingResponseEnabled: rmcp }),
+    };
+    context.updateSystemStatus();
+    const row = cells.get('id_TableNetworkSettingsSpan').match(/Respond to ping<td class=r1>(.*?)<tr>/s)?.[1];
+    assert.ok(row?.includes(label), `Ping 响应应显示 ${label}`);
+    assert.equal(row.includes('showPingActionDlg()'), label !== '未读到状态');
+  }
+});
+
 test('外置事件绑定只解析已登记的界面动作和参数', () => {
   const event = { type: 'click' };
   const element = {};
@@ -144,6 +180,92 @@ test('外置事件绑定只解析已登记的界面动作和参数', () => {
   dispatchLegacyAction('showIPv6AddrDlg(other())', event, element, target);
   assert.deepEqual(calls, [[1, '2001:db8::1, 64'], [event, element], [false], ['users']]);
   assert.equal(target.xxAccountFetch, 999);
+});
+
+test('高级面板只上报可见时的真实交互，每分钟最多一次', async () => {
+  let time = 0;
+  let status = 204;
+  const listeners = new Map();
+  const requests = [];
+  const document = {
+    visibilityState: 'visible',
+    addEventListener: (type, listener, options) => listeners.set(type, { listener, options }),
+  };
+  const activity = trackLegacyActivity(document, {
+    now: () => time,
+    request: async (url, options) => {
+      requests.push({ url, options });
+      return { status };
+    },
+  });
+  const interact = async (type, isTrusted = true) => {
+    const { listener, options } = listeners.get(type);
+    assert.equal(options.capture, true);
+    assert.equal(options.passive, true);
+    if (!options.signal.aborted) {
+      await listener({
+        isTrusted,
+        get key() { assert.fail('不应读取按键值'); },
+        get target() { assert.fail('不应读取控件或输入'); },
+      });
+    }
+  };
+  await interact('pointerdown');
+  activity.start('test-csrf');
+  await interact('keydown', false);
+  document.visibilityState = 'hidden';
+  await interact('wheel');
+  assert.equal(requests.length, 0);
+
+  document.visibilityState = 'visible';
+  await interact('keydown');
+  assert.equal(requests[0].url, '/api/session/touch');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.equal(requests[0].options.credentials, 'same-origin');
+  assert.deepEqual(requests[0].options.headers, { 'X-CSRF-Token': 'test-csrf' });
+  assert.equal(requests[0].options.body, undefined);
+  time = 59_999;
+  await interact('pointerdown');
+  assert.equal(requests.length, 1);
+
+  time = 60_000;
+  status = 401;
+  await interact('wheel');
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].options.signal.aborted, true);
+  time = 120_000;
+  await interact('keydown');
+  assert.equal(requests.length, 2);
+  activity.stop();
+});
+
+test('生成的高级页处理单次超时时保留队列，认证失败仍关闭', async () => {
+  const { script } = compileLegacy(await readFile(new URL('../../web/index.html', import.meta.url), 'utf8'));
+  const messages = [];
+  const context = {
+    document: { currentScript: { src: '/legacy/assets/fixture/legacy-console.js' } },
+    QH: (...args) => messages.push(args),
+    QS: () => ({}),
+  };
+  runInNewContext(script, context);
+  const cancelled = [];
+  const panels = [];
+  context.setDialogMode = () => {};
+  context.go = (panel) => panels.push(panel);
+  context.wsstack = { comm: { FailAllError: 0 } };
+  context.amtstack = { CancelAllQueries: (status) => cancelled.push(status) };
+
+  assert.equal(context.errcheck(504, context.amtstack), true);
+  assert.equal(context.wsstack.comm.FailAllError, 0);
+  assert.deepEqual(cancelled, []);
+  assert.deepEqual(panels, []);
+  assert.deepEqual(messages, []);
+  assert.equal(context.errcheck(200, context.amtstack), false);
+
+  assert.equal(context.errcheck(401, context.amtstack), true);
+  assert.equal(context.wsstack.comm.FailAllError, 999);
+  assert.deepEqual(cancelled, [999]);
+  assert.deepEqual(panels, [100]);
 });
 
 test('传输只编码 SOAP 或固定 AMT 存储资源，保留文件字节', () => {
@@ -183,6 +305,8 @@ test('高级连接用同源短时票据串行查询，管理员断开后不会�
   const requests = [];
   const sockets = [];
   const results = [];
+  const sessionTokens = [];
+  let timeouts = 0;
   class FakeSocket extends EventTarget {
     static OPEN = 1;
     static CLOSING = 2;
@@ -201,6 +325,8 @@ test('高级连接用同源短时票据串行查询，管理员断开后不会�
   const comm = createLegacyComm({
     deviceId: 'fake-amt', origin: 'https://console.example.invalid', Socket: FakeSocket,
     onClosed: (message) => closeMessages.push(message),
+    onSession: (csrfToken) => sessionTokens.push(csrfToken),
+    onTimeout: () => { timeouts++; },
     request: async (url, options) => {
       requests.push({ url, options });
       return url === '/api/session' ? Response.json({ csrfToken: 'test-csrf' }) : Response.json({ ticket: 'test-ticket' });
@@ -208,20 +334,28 @@ test('高级连接用同源短时票据串行查询，管理员断开后不会�
   });
   const onResult = (...args) => results.push(args);
   comm.PerformAjax('<Envelope/>', onResult, 'soap');
+  comm.PerformAjax('<Envelope/>', onResult, 'timeout');
   comm.PerformAjax('', onResult, 'file', 0, '/amt-storage/Vendor/App/file', 'GET');
   await setImmediate();
   assert.equal(requests.length, 2);
   assert.equal(requests[1].options.headers['X-CSRF-Token'], 'test-csrf');
   assert.deepEqual(JSON.parse(requests[1].options.body), { deviceId: 'fake-amt', kind: 'advanced' });
   assert.equal(sockets[0].url, 'wss://console.example.invalid/api/stream?ticket=test-ticket');
+  assert.deepEqual(sessionTokens, []);
   const socket = sockets[0];
   socket.open();
+  assert.deepEqual(sessionTokens, ['test-csrf']);
   assert.deepEqual(socket.sent, [{ body: '<Envelope/>' }]);
   socket.receive({ status: 200, body: '<Reply/>', amtVersion: '12.0.0' });
   assert.equal(comm.amtVersion, '12.0.0');
   assert.equal(socket.sent.length, 2);
+  socket.receive({ status: 504, body: '' });
+  await setImmediate();
+  assert.equal(timeouts, 1);
+  assert.equal(comm.FailAllError, 0);
+  assert.equal(socket.sent.length, 3);
   socket.receive({ status: 200, body: 'AP8=' });
-  assert.deepEqual(results, [['<Reply/>', 200, 'soap'], ['\x00\xff', 200, 'file']]);
+  assert.deepEqual(results, [['<Reply/>', 200, 'soap'], [null, 504, 'timeout'], ['\x00\xff', 200, 'file']]);
   socket.close(4423);
   comm.PerformAjax('<Envelope/>', onResult, 'closed');
   await setImmediate();

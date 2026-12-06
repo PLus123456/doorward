@@ -2,9 +2,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { ApiError } from './errors.mjs';
-import { requestWsman, requestAmtStorage } from './amt/transport.mjs';
+import * as amtTransport from './amt/transport.mjs';
 import { readConsent, invokeConsent } from './amt/client.mjs';
-import { AdvancedRequestError, containsPassword, parseAdvancedMessage } from './relay/advanced.mjs';
+import { AdvancedRequestError, advancedOperationSucceeded, containsPassword, parseAdvancedMessage } from './relay/advanced.mjs';
 import { openRedirection } from './relay/redirection.mjs';
 
 const ticketPath = '/api/stream-tickets';
@@ -26,7 +26,7 @@ const closeInfo = new Map([
 ]);
 const defaultLimits = {
   ticketMs: 30000, connectTimeoutMs: 10000, consentTimeoutMs: 120000,
-  idleTimeoutMs: 300000, maxPerUser: 4, maxPerDevice: 4, maxPayload: 1024 * 1024,
+  maxPerUser: 4, maxPerDevice: 4, maxPayload: 1024 * 1024,
 };
 const maxBufferedBytes = 4 * 1024 * 1024;
 const maxPendingTickets = 2048;
@@ -87,6 +87,7 @@ function rejectUpgrade(socket, error) {
 }
 
 function closeKind(error) {
+  if (error instanceof amtTransport.AmtTimeoutError) return 'timeout';
   switch (error?.code) {
     case 'amt_auth_failed': return 'auth';
     case 'device_unreachable': return 'unreachable';
@@ -100,10 +101,19 @@ function closeKind(error) {
 }
 
 function sameEndpoint(left, right) {
-  return ['host', 'port', 'tls', 'socketPath', 'username'].every((key) => left[key] === right[key]);
+  return ['host', 'port', 'tls', 'socketPath', 'username', 'revision'].every((key) => left[key] === right[key]);
 }
 
-export function createRelay(runtime) {
+function closeSocket(ws, reason) {
+  if (ws.readyState === WebSocket.OPEN) ws.close(...closeInfo.get(reason));
+  if (ws.readyState === WebSocket.CLOSING) {
+    const terminate = setTimeout(() => ws.terminate(), 500);
+    terminate.unref();
+    ws.once('close', () => clearTimeout(terminate));
+  }
+}
+
+export function createRelay(runtime, transport = amtTransport) {
   const limits = relayLimits(runtime.config.relay);
   const tickets = new Map();
   const streams = new Set();
@@ -117,6 +127,7 @@ export function createRelay(runtime) {
 
   function issueTicket(ctx) {
     if (ctx.path !== ticketPath || ctx.method !== 'POST') return false;
+    if (stopping) throw new ApiError(503, 'internal', '服务正在停止。');
     const { deviceId, kind } = ctx.body;
     if (ctx.query.size || Object.keys(ctx.body).length !== 2 ||
         typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(deviceId) || !kinds.has(kind)) {
@@ -133,6 +144,7 @@ export function createRelay(runtime) {
       throw new ApiError(429, 'rate_limited', '待使用的连接票据过多，请稍后再试。', { retryAfterSec: Math.ceil(limits.ticketMs / 1000) });
     }
     destination(deviceId, kind);
+    checkCapacity({ deviceId, kind, userId: ctx.user.id });
     const ticket = randomBytes(32).toString('base64url');
     const expiresAt = now + limits.ticketMs;
     tickets.set(ticketHash(ticket), { deviceId, kind, userId: ctx.user.id, sessionId: ctx.session.id,
@@ -166,10 +178,7 @@ export function createRelay(runtime) {
   }
 
   function logUpgradeDenial(req, error, ctx = null, device = null) {
-    const details = { error: safeError(error).code };
-    if (ctx) ctx.audit('denied', '流连接升级遭到拒绝。', false, details, device);
-    else runtime.audit.record({ type: 'denied', ok: false, summary: '流连接升级遭到拒绝。',
-      ip: req.socket.remoteAddress ?? '', user: null, details });
+    runtime.recordDenial(ctx, safeError(error), { upgrade: true, req, device });
   }
 
   websocket.on('wsClientError', (_error, socket, req) => {
@@ -184,33 +193,46 @@ export function createRelay(runtime) {
     const deadline = setTimeout(() => socket.destroy(), limits.connectTimeoutMs);
     deadline.unref();
     try {
-      if (req.url?.split('?', 1)[0] !== upgradePath) {
-        const failure = missing();
-        try { logUpgradeDenial(req, failure); } finally { rejectUpgrade(socket, failure); }
-        return;
-      }
+      const streamPath = req.url?.split('?', 1)[0] === upgradePath;
       let ctx;
       try {
         ctx = await runtime.upgradeContext(req);
       } catch (error) {
         // 身份、来源及传输校验的拒绝由核心路由记入审计。
-        rejectUpgrade(socket, error);
+        rejectUpgrade(socket, streamPath ? error : missing());
         return;
       }
       if (socket.destroyed) return;
       let device;
       try {
+        if (!streamPath) throw missing();
         if (stopping) throw new ApiError(503, 'internal', '服务正在停止。');
         if (req.headers['sec-websocket-protocol'] !== undefined) {
           throw new ApiError(400, 'validation', 'WebSocket 子协议无效。');
         }
         const ticket = takeTicket(ctx);
         if (!canUse(ctx.user.role, ticket.kind)) throw forbidden();
-        checkCapacity(ticket);
-        const { id, name } = destination(ticket.deviceId, ticket.kind);
-        device = { id, name };
+        let refusal;
+        try {
+          const { id, name } = destination(ticket.deviceId, ticket.kind);
+          device = { id, name };
+          checkCapacity(ticket);
+        } catch (error) {
+          if (!(error instanceof ApiError) || !['busy', 'not_found', 'host_not_allowed', 'amt_auth_failed'].includes(error.code)) throw error;
+          refusal = error;
+        }
         upgradeContexts.set(req, { ctx, device });
-        websocket.handleUpgrade(req, socket, head, (ws) => startStream(ws, ctx, ticket, device));
+        websocket.handleUpgrade(req, socket, head, (ws) => {
+          if (!refusal) {
+            startStream(ws, ctx, ticket, device);
+            return;
+          }
+          // 握手状态码对浏览器不可见。来源、角色和原签发会话均相符时，
+          // 通过关闭码报告资源变化，不建立活动会话，也不连接 AMT。
+          ws.on('error', () => ws.terminate());
+          try { logUpgradeDenial(req, refusal, ctx, device); }
+          finally { closeSocket(ws, closeKind(refusal)); }
+        });
       } catch (error) {
         try { logUpgradeDenial(req, error, ctx, device); } finally { rejectUpgrade(socket, error); }
       }
@@ -225,9 +247,10 @@ export function createRelay(runtime) {
     const id = randomUUID();
     const startedAt = Date.now();
     const controller = new AbortController();
-    let lastActivity = startedAt;
-    let phase = kind === 'advanced' ? 'ready' : 'opening';
+    let phase = kind === 'advanced' ? 'ready' : kind === 'desktop' ? 'preparing' : 'opening';
     let deadline = startedAt + limits.connectTimeoutMs;
+    let sessionTimer;
+    let sessionDeadline;
     let bytesIn = 0;
     let bytesOut = 0;
     let registered = false;
@@ -237,6 +260,8 @@ export function createRelay(runtime) {
     let redirection;
     let slowSince;
     let consentTarget;
+    let managementAttempt;
+    let releaseMedia;
     let cancelConsent = false;
     let pending;
     let attempts = 0;
@@ -245,13 +270,21 @@ export function createRelay(runtime) {
     const live = { userId, deviceId, kind, close, done };
 
     function auditDenial(error) {
-      try { ctx.audit('denied', '流请求遭到拒绝。', false, { error, kind }, device); }
+      try { ctx.audit('denied', '流请求遭到拒绝。', false, { route: 'WS /api/stream', error, kind }, device); }
+      catch { close('error'); }
+    }
+
+    function reportAuthFailure({ revision, authGeneration } = {}) {
+      if (revision === undefined) return;
+      try { runtime.devices.rejectAuthentication(deviceId, revision, authGeneration); }
       catch { close('error'); }
     }
 
     function currentConsentTarget() {
       const target = runtime.devices.destination(deviceId, 'wsman');
       if (consentTarget && !sameEndpoint(target, consentTarget)) throw forbidden();
+      const { revision, authGeneration } = target;
+      managementAttempt = { revision, authGeneration };
       return target;
     }
 
@@ -270,25 +303,23 @@ export function createRelay(runtime) {
       }
     }
 
-    function close(reason, actor) {
+    function close(reason, actor, cause) {
       if (closing) return;
       closing = true;
       if (!closeInfo.has(reason)) reason = 'error';
       clearInterval(watch);
+      clearTimeout(sessionTimer);
       controller.abort();
       redirection?.close();
+      releaseMedia?.();
+      releaseMedia = undefined;
       if (registered) runtime.active.remove(id);
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.close(...closeInfo.get(reason));
-      }
-      if (ws.readyState === WebSocket.CLOSING) {
-        const terminate = setTimeout(() => ws.terminate(), 500);
-        terminate.unref();
-        ws.once('close', () => clearTimeout(terminate));
-      }
+      closeSocket(ws, reason);
       try {
-        if (recorded) ctx.audit('session.end', `结束${label}连接。`, reason === 'user' || reason === 'kicked', {
+        const expected = ['user', 'kicked', 'timeout'].includes(reason) || Boolean(cause);
+        if (recorded) ctx.audit('session.end', `结束${label}连接。`, expected, {
           kind, reason, durationMs: Math.max(0, Date.now() - startedAt), bytesIn, bytesOut,
+          ...(cause ? { cause } : {}),
           ...(actor ? { closedBy: actor.user, closedFrom: actor.ip } : {}),
         }, device);
       } catch {
@@ -298,12 +329,33 @@ export function createRelay(runtime) {
       }
     }
 
+    function scheduleExpiry(session) {
+      const next = Math.min(session.expiresAt ?? Infinity, session.idleExpiresAt ?? Infinity);
+      if (next === sessionDeadline) return;
+      clearTimeout(sessionTimer);
+      sessionDeadline = next;
+      if (!Number.isFinite(next)) return;
+      sessionTimer = setTimeout(() => {
+        sessionDeadline = undefined;
+        authorize();
+      }, Math.max(1, Math.min(next - Date.now(), 2147483647)));
+      sessionTimer.unref();
+    }
+
     function authorize() {
       if (closing) return false;
       try {
         runtime.audit.assertWritable();
-        const current = runtime.identity.validateSession(sessionId)?.user;
-        if (current?.id === userId && !current.mustChangePassword && !current.mustEnrollTotp && canUse(current.role, kind)) return true;
+        const binding = runtime.identity.validateSession(sessionId);
+        if (!binding) {
+          close('denied', undefined, 'session_expired');
+          return false;
+        }
+        const { user, session } = binding;
+        if (user.id === userId && !user.mustChangePassword && !user.mustEnrollTotp && canUse(user.role, kind)) {
+          scheduleExpiry(session);
+          return true;
+        }
         close('denied');
       } catch {
         close('error');
@@ -314,7 +366,7 @@ export function createRelay(runtime) {
     function checkProgress() {
       if (!authorize()) return;
       const now = Date.now();
-      if (phase !== 'ready' ? now >= deadline : now - lastActivity >= limits.idleTimeoutMs) {
+      if ((phase === 'opening' || phase === 'consent') && now >= deadline) {
         close('timeout');
         return;
       }
@@ -326,6 +378,17 @@ export function createRelay(runtime) {
       }
     }
 
+    function setMediaMounted(mounted) {
+      if (!mounted && releaseMedia) {
+        releaseMedia();
+        releaseMedia = undefined;
+        authorize();
+      } else if (mounted && !releaseMedia && authorize()) {
+        releaseMedia = runtime.identity.holdMedia(sessionId);
+        authorize();
+      }
+    }
+
     function send(data, binary, count = true) {
       if (closing || ws.readyState !== WebSocket.OPEN) return;
       const length = Buffer.byteLength(data);
@@ -334,10 +397,7 @@ export function createRelay(runtime) {
         return;
       }
       ws.send(data, { binary }, (error) => { if (error) close('error'); });
-      if (count) {
-        bytesIn += length;
-        lastActivity = Date.now();
-      }
+      if (count) bytesIn += length;
     }
 
     function noteConnection() {
@@ -349,6 +409,7 @@ export function createRelay(runtime) {
     function startRedirection() {
       if (!authorize()) return;
       const target = destination(deviceId, kind);
+      const { revision, authGeneration } = target;
       phase = 'opening';
       deadline = Date.now() + limits.connectTimeoutMs;
       redirection = openRedirection({ kind, target, maxBufferedBytes,
@@ -356,15 +417,21 @@ export function createRelay(runtime) {
           if (!authorize()) return;
           noteConnection();
           phase = 'ready';
-          lastActivity = Date.now();
           send(JSON.stringify({ state: 'ready' }), false, false);
         },
-        onData: (data) => send(data, true), onClose: close,
+        onData: (data) => send(data, true), onMediaMounted: setMediaMounted,
+        onClose: (reason, credentialsRejected) => {
+          if (credentialsRejected) reportAuthFailure({ revision, authGeneration });
+          close(reason);
+        },
       });
     }
 
     function run(operation) {
-      pending = Promise.resolve().then(() => { if (!closing) return operation(); }).catch((error) => close(closeKind(error)));
+      pending = Promise.resolve().then(() => { if (!closing) return operation(); }).catch((error) => {
+        if (error instanceof amtTransport.AmtError && error.code === 'amt_auth_failed') reportAuthFailure(managementAttempt);
+        close(closeKind(error));
+      });
       const work = pending;
       void work.then(() => { if (pending === work) pending = null; });
     }
@@ -408,14 +475,25 @@ export function createRelay(runtime) {
         return;
       }
       run(async () => {
+        phase = 'verifying';
         const result = await invokeConsent({ resolveTarget: currentConsentTarget,
           action: 'submit', code: request.consentCode, signal: controller.signal });
         if (result === 0) cancelConsent = false;
         if (!authorize()) return;
         if (result === 0) startRedirection();
         else if (++attempts >= 3) close('denied');
-        else send(JSON.stringify({ state: 'consent', message: '设备没有接受这组同意码，请重试。' }), false, false);
+        else if (Date.now() >= deadline) close('timeout');
+        else {
+          phase = 'consent';
+          send(JSON.stringify({ state: 'consent', message: '设备没有接受这组同意码，请重试。' }), false, false);
+        }
       });
+    }
+
+    function auditOperation(operation, ok, status) {
+      if (!operation.write) return;
+      const { object, method } = operation;
+      ctx.audit('advanced.op', `高级控制台执行 ${method}。`, ok, { object, method, status }, device);
     }
 
     function inputAdvanced(data, binary) {
@@ -430,23 +508,38 @@ export function createRelay(runtime) {
         request = parseAdvancedMessage(data, runtime.config.allowDestructiveOperations === true);
       } catch (error) {
         if (!(error instanceof AdvancedRequestError)) throw error;
-        auditDenial(error.code);
+        if (error.status === 403) auditDenial(error.code);
         send(JSON.stringify({ status: error.status, body: '' }), false);
         return;
       }
       bytesOut += data.length;
-      lastActivity = Date.now();
       run(async () => {
         const passwords = new Set();
+        let upstreamAttempt;
         const resolveTarget = () => {
           const target = destination(deviceId, kind);
+          const { revision, authGeneration } = target;
+          upstreamAttempt = { revision, authGeneration };
           if (target.password) passwords.add(target.password);
           return target;
         };
         const signal = controller.signal;
-        const reply = request.storage
-          ? await requestAmtStorage({ ...request.storage, resolveTarget, signal })
-          : await requestWsman({ body: request.body, resolveTarget, signal });
+        let reply;
+        try {
+          reply = request.storage
+            ? await transport.requestAmtStorage({ ...request.storage, resolveTarget, signal })
+            : await transport.requestWsman({ body: request.body, resolveTarget, signal });
+        } catch (error) {
+          if (error instanceof amtTransport.AmtTimeoutError) {
+            auditOperation(request.operation, false, 504);
+            if (authorize()) send(JSON.stringify({ status: 504, body: '' }), false);
+            return;
+          }
+          auditOperation(request.operation, false, error instanceof ApiError ? error.status : 502);
+          if (error instanceof amtTransport.AmtError && error.code === 'amt_auth_failed') reportAuthFailure(upstreamAttempt);
+          throw error;
+        }
+        if (request.operation.write) auditOperation(request.operation, advancedOperationSucceeded(request, reply), reply.status);
         if (!authorize()) return;
         noteConnection();
         if (containsPassword(reply.body, passwords, !request.storage)) {
@@ -464,11 +557,11 @@ export function createRelay(runtime) {
       });
     }
 
-    const watch = setInterval(checkProgress, Math.max(20, Math.min(1000, limits.connectTimeoutMs, limits.idleTimeoutMs)));
+    const watch = setInterval(checkProgress, Math.max(20, Math.min(1000, limits.connectTimeoutMs)));
     watch.unref();
-    ws.once('close', (code) => close(code === 1000 || code === 1001 ? 'user' : 'error'));
+    ws.once('close', (code) => close([1000, 1001, 1005].includes(code) ? 'user' : code === 4408 ? 'timeout' : 'error'));
     ws.on('error', (error) => {
-      if (error.code?.startsWith('WS_ERR_')) auditDenial('validation');
+      if (!closing && error.code?.startsWith('WS_ERR_')) auditDenial('validation');
       close('error');
     });
     ws.on('message', (data, binary) => {
@@ -478,8 +571,7 @@ export function createRelay(runtime) {
         else if (phase === 'consent') inputConsent(data, binary);
         else if (binary && phase === 'ready' && redirection.forward(data)) {
           bytesOut += data.length;
-          lastActivity = Date.now();
-        } else {
+        } else if (!closing) {
           auditDenial('validation');
           close('denied');
         }
@@ -490,10 +582,14 @@ export function createRelay(runtime) {
     streams.add(live);
     try {
       runtime.active.add({ id, kind, user: ctx.user.username, deviceId, deviceName: device.name,
-        since: new Date(startedAt).toISOString(), ip: ctx.ip }, { userId, sessionId, close });
+        since: new Date(startedAt).toISOString(), ip: ctx.ip }, {
+        userId, sessionId, isMediaMounted: () => Boolean(releaseMedia),
+        close: (reason, actor) => close(reason, actor, reason === 'denied' ? 'revoked' : undefined),
+      });
       registered = true;
       ctx.audit('session.start', `开始${label}连接。`, true, { kind }, device);
       recorded = true;
+      if (!authorize()) return;
       if (kind === 'desktop') run(prepareDesktop);
       else if (kind !== 'advanced') startRedirection();
     } catch (error) {

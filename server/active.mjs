@@ -18,6 +18,7 @@ export function createActiveRegistry() {
     list: () => Array.from(entries.values(), e => ({...e.record})),
     // 内部用户 ID 不随用户名复用，公共记录中只返回契约字段。
     owns: (id, userId) => entries.get(id)?.userId === userId,
+    isMediaMounted: id => entries.get(id)?.isMediaMounted?.() === true,
     kick,
     revokeUser: id => revoke('userId', id),
     revokeSession: id => revoke('sessionId', id)

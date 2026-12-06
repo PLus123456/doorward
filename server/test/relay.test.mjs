@@ -13,6 +13,7 @@ import { startFakeRedirection } from '../../tools/fake-stream.mjs';
 import { createActiveRegistry } from '../active.mjs';
 import { digestResponse, parseDigest } from '../amt/digest.mjs';
 import { ns, resourceUri, soapDocument } from '../amt/soap.mjs';
+import { AmtError, AmtTimeoutError, requestWsman } from '../amt/transport.mjs';
 import { ApiError } from '../errors.mjs';
 import { createRelay } from '../relay.mjs';
 
@@ -71,6 +72,10 @@ function fakeManagement(secrets, { consent = false, echoSecret = false } = {}) {
         const result = method === 'SendOptInCode' && !xml.includes(`>${code}<`) ? 1 : 0;
         response = `<p:${method}_OUTPUT xmlns:p="${service}"><p:ReturnValue>${result}</p:ReturnValue></p:${method}_OUTPUT>`;
       }
+    } else if (action?.endsWith('/RequestPowerStateChange')) {
+      const resource = resourceUri('CIM_PowerManagementService');
+      const result = xml.includes('>2</p:PowerState>') ? 0 : 4;
+      response = `<p:RequestPowerStateChange_OUTPUT xmlns:p="${resource}"><p:ReturnValue>${result}</p:ReturnValue></p:RequestPowerStateChange_OUTPUT>`;
     } else if (echoSecret) {
       response = `<Probe>${[...secrets.password].map((byte) => `&#${byte.charCodeAt(0)};`).join('')}</Probe>`;
     }
@@ -92,6 +97,7 @@ async function setup(t, options = {}) {
   const records = [];
   const sessions = new Map();
   const connections = [];
+  const authFailures = [];
   const clients = [];
   const endpoints = [];
   let service;
@@ -99,6 +105,7 @@ async function setup(t, options = {}) {
   let origin;
   let allowed = true;
   let auditWritable = true;
+  let authGeneration = 1;
   t.after(async () => {
     for (const client of clients) client.terminate();
     await relay?.close();
@@ -153,6 +160,12 @@ async function setup(t, options = {}) {
     return ctx;
   }
 
+  function validateSession(id) {
+    const entry = [...sessions.values()].find((binding) => binding.session.id === id);
+    if (!entry || Date.now() >= (entry.session.idleExpiresAt ?? Infinity)) return null;
+    return entry;
+  }
+
   const runtime = {
     config: { relay: options.relay ?? {} },
     active: createActiveRegistry(),
@@ -161,19 +174,24 @@ async function setup(t, options = {}) {
       record(record) { records.push(record); },
     },
     upgradeContext: context,
-    identity: { validateSession: (id) => [...sessions.values()].find(({ session }) => session.id === id) },
+    recordDenial(ctx, error, { device, upgrade } = {}) {
+      records.push({ type: 'denied', ok: false, device, user: ctx?.user?.username ?? null,
+        details: { error: error.code, route: upgrade ? 'WS /api/stream' : 'POST /api/stream-tickets' } });
+    },
+    identity: { validateSession, holdMedia: () => () => {} },
     devices: {
       destination(id, kind) {
         if (!['test-a', 'test-b'].includes(id)) throw new ApiError(404, 'not_found', '找不到设备。');
         if (!allowed) throw new ApiError(422, 'host_not_allowed', '设备地址不在白名单上。');
         return { id, name: '假 AMT', host: id === 'test-a' ? '192.0.2.1' : '192.0.2.2',
           port: kind === 'wsman' ? 16992 : 16994, tls: false, ...secret,
-          socketPath: kind === 'wsman' ? managementPath : socketPath };
+          socketPath: kind === 'wsman' ? managementPath : socketPath, revision: 'test-revision', authGeneration };
       },
       noteConnection(id, time) { connections.push({ id, time }); },
+      rejectAuthentication(deviceId, revision, generation) { authFailures.push({ deviceId, revision, generation }); },
     },
   };
-  relay = createRelay(runtime);
+  relay = createRelay(runtime, options.transport);
   service = http.createServer(async (req, res) => {
     try {
       const ctx = context(req, res);
@@ -234,7 +252,8 @@ async function setup(t, options = {}) {
     return { client, inbox, untilClosed };
   }
 
-  return { login, requestTicket, ticket, connect, reject, open, records, connections, runtime, management, secret,
+  return { login, requestTicket, ticket, connect, reject, open, records, connections, authFailures, runtime, management, secret,
+    advanceAuthenticationGeneration() { authGeneration++; },
     lockAudit() { auditWritable = false; },
     disallowTarget() { allowed = false; }, forgetLogin(account) {
       for (const [key, value] of sessions) if (value.session.id === account.session.id) sessions.delete(key);
@@ -286,14 +305,17 @@ test('流票据绑定会话、来源、设备与类型，且只能使用一次',
 });
 
 test('过期票据不可使用，每次升级都重新校验已登记目标', testOptions, async (t) => {
-  const fixture = await setup(t, { relay: { ticketMs: 100 } });
+  const fixture = await setup(t, { relay: { ticketMs: 250 } });
   const operator = fixture.login('operator');
   const first = await fixture.ticket(operator, 'terminal');
   await delay(Math.max(0, Date.parse(first.expiresAt) - Date.now()) + 20);
   await fixture.reject(operator, `/api/stream?ticket=${first.ticket}`, 401);
   const next = await fixture.ticket(operator, 'terminal');
   fixture.disallowTarget();
-  await fixture.reject(operator, `/api/stream?ticket=${next.ticket}`, 422);
+  const second = fixture.connect(operator, `/api/stream?ticket=${next.ticket}`);
+  const closed = once(second, 'close');
+  await once(second, 'open');
+  assert.equal((await closed)[0], 4401);
   assert.equal(fixture.runtime.active.list().length, 0);
 });
 
@@ -301,16 +323,20 @@ test('认证后的串口流支持二进制回显、限额、强制断开和起�
   const fixture = await setup(t, { relay: { maxPerDevice: 1, maxPerUser: 1 } });
   const operator = fixture.login('operator');
   const other = fixture.login('operator', 'second');
+  const raced = await fixture.ticket(other, 'desktop');
   const { client, inbox, untilClosed } = await fixture.open(operator, 'terminal');
   assert.deepEqual(await receive(inbox), { state: 'ready' });
   assert.match((await receive(inbox, true)).toString('utf8'), /Fake AMT serial console/);
   const input = Buffer.from([0x41, 0x0d, 0xff]);
   client.send(input);
   assert.deepEqual(await receive(inbox, true), input);
-  const perDevice = await fixture.ticket(other, 'desktop');
-  await fixture.reject(other, `/api/stream?ticket=${perDevice.ticket}`, 409);
-  const perUser = await fixture.ticket(operator, 'terminal', 'test-b');
-  await fixture.reject(operator, `/api/stream?ticket=${perUser.ticket}`, 409);
+  const alreadyBusy = { deviceId: 'test-a', kind: 'desktop' };
+  assert.equal((await fixture.requestTicket(other, alreadyBusy)).status, 409);
+  assert.equal((await fixture.requestTicket(operator, { deviceId: 'test-b', kind: 'terminal' })).status, 409);
+  const joining = fixture.connect(other, `/api/stream?ticket=${raced.ticket}`);
+  const rejected = once(joining, 'close');
+  await once(joining, 'open');
+  assert.equal((await rejected)[0], 4409);
   const [active] = fixture.runtime.active.list();
   assert.equal(active.kind, 'terminal');
   assert.equal(active.user, operator.user.username);
@@ -324,6 +350,47 @@ test('认证后的串口流支持二进制回显、限额、强制断开和起�
   assert.equal(fixture.records.filter((record) => record.type === 'session.start').length, 1);
   assert.equal(fixture.connections[0].id, 'test-a');
   assert.ok(!JSON.stringify(fixture.records).includes(fixture.secret.password));
+  await inbox.return();
+});
+
+test('AMT 拒绝鉴权时保留实际发出的请求所用凭据代次', testOptions, async (t) => {
+  let finish;
+  let signalStarted;
+  const started = new Promise((resolve) => { signalStarted = resolve; });
+  const fixture = await setup(t, { transport: { async requestWsman({ resolveTarget }) {
+    resolveTarget();
+    await new Promise((resolve) => {
+      finish = resolve;
+      signalStarted();
+    });
+    throw new AmtError('amt_auth_failed');
+  } } });
+  const admin = fixture.login('admin');
+  const { client, inbox, untilClosed } = await fixture.open(admin, 'advanced');
+  client.send(JSON.stringify({ body: soapRequest('AMT_GeneralSettings') }));
+  await started;
+  fixture.advanceAuthenticationGeneration();
+  finish();
+  assert.equal((await untilClosed)[0], 4403);
+  assert.deepEqual(fixture.authFailures, [{ deviceId: 'test-a', revision: 'test-revision', generation: 1 }]);
+  await inbox.return();
+});
+
+test('会话到期在截止时刻结束，而不等待下一次流巡检', testOptions, async (t) => {
+  const fixture = await setup(t);
+  const operator = fixture.login('operator');
+  const { client, inbox, untilClosed } = await fixture.open(operator, 'terminal');
+  assert.deepEqual(await receive(inbox), { state: 'ready' });
+  await receive(inbox, true);
+  const expiration = Date.now() + 150;
+  operator.session.idleExpiresAt = expiration;
+  client.send(Buffer.from('x'));
+  assert.equal((await receive(inbox, true)).toString(), 'x');
+  assert.equal((await untilClosed)[0], 4401);
+  assert.ok(Date.now() >= expiration && Date.now() < expiration + 600);
+  const ended = fixture.records.find((entry) => entry.type === 'session.end');
+  assert.equal(ended.ok, true);
+  assert.equal(ended.details.cause, 'session_expired');
   await inbox.return();
 });
 
@@ -431,6 +498,52 @@ test('高级连接只转发获准的 WS-Man 与固定存储操作，并屏蔽设
   assert.deepEqual(await ask({ storage: { operation: 'delete', segments: ['index.htm'] } }), { status: 400, body: '' });
   assert.equal(fixture.management.calls.length, 4);
   assert.ok(fixture.records.some((record) => record.type === 'denied' && record.details.error === 'destructive_operation'));
+  assert.deepEqual(fixture.records.filter((record) => record.type === 'advanced.op').map((record) => record.details), [
+    { object: 'AMT_Storage', method: 'Write', status: 200 },
+    { object: 'AMT_Storage', method: 'Write', status: 200 },
+  ]);
   assert.ok(!JSON.stringify(fixture.records).includes(fixture.secret.password));
+  await inbox.return();
+});
+
+test('验收 25 · 高级写操作按对象、方法和结果记账，单条超时后通道仍可工作', testOptions, async (t) => {
+  let timeout = true;
+  const fixture = await setup(t, { transport: { requestWsman(options) {
+    if (timeout) {
+      timeout = false;
+      throw new AmtTimeoutError();
+    }
+    return requestWsman(options);
+  } } });
+  const admin = fixture.login('admin');
+  const { client, inbox } = await fixture.open(admin, 'advanced');
+  const ask = async (body) => {
+    client.send(JSON.stringify({ body }));
+    return receive(inbox);
+  };
+  const general = resourceUri('AMT_GeneralSettings');
+  const marker = randomBytes(16).toString('hex');
+  const setGeneral = soapRequest('AMT_GeneralSettings', `${ns.transfer}/Put`,
+    `<p:AMT_GeneralSettings xmlns:p="${general}"><p:HostName>${marker}</p:HostName></p:AMT_GeneralSettings>`);
+  assert.deepEqual(await ask(setGeneral), { status: 504, body: '' });
+  assert.equal(client.readyState, WebSocket.OPEN);
+  assert.equal((await ask(setGeneral)).status, 200);
+
+  const power = resourceUri('CIM_PowerManagementService');
+  for (const action of [2, 8]) {
+    const change = soapRequest('CIM_PowerManagementService', `${power}/RequestPowerStateChange`,
+      `<p:RequestPowerStateChange_INPUT xmlns:p="${power}"><p:PowerState>${action}</p:PowerState></p:RequestPowerStateChange_INPUT>`);
+    assert.equal((await ask(change)).status, 200);
+  }
+  assert.equal((await ask(soapRequest('AMT_GeneralSettings'))).status, 200);
+  const operations = fixture.records.filter((record) => record.type === 'advanced.op');
+  assert.deepEqual(operations.map(({ details, ok }) => ({ ...details, ok })), [
+    { object: 'AMT_GeneralSettings', method: 'Put', status: 504, ok: false },
+    { object: 'AMT_GeneralSettings', method: 'Put', status: 200, ok: true },
+    { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', status: 200, ok: true },
+    { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', status: 200, ok: false },
+  ]);
+  assert.ok(operations.every((record) => record.user === admin.user.username && record.device.id === 'test-a'));
+  assert.ok(!JSON.stringify(operations).includes(marker));
   await inbox.return();
 });

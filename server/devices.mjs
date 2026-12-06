@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { AmtClient, availablePowerActions } from './amt/client.mjs';
-import { amtApiError, createDeviceStatus, deviceReference } from './devices-status.mjs';
+import { amtApiError, createDeviceStatus, isAmtAuthenticationFailure } from './devices-status.mjs';
 import { ApiError } from './errors.mjs';
 import { requireRecentAuthentication } from './identity.mjs';
+import { logOperationalEvent } from './ops-log.mjs';
 import { createTargetPolicy, normalizeAddress, validPort } from './targets.mjs';
 
 const roleLevels = { viewer: 1, operator: 2, admin: 3 };
@@ -18,6 +19,7 @@ const requiredRoles = {
   'GET events': 'viewer',
   'GET amt-audit': 'viewer',
 };
+const requiresReauthentication = new Set(['POST collection', 'PATCH device', 'DELETE device']);
 
 const powerLabels = {
   on: '开机',
@@ -123,8 +125,17 @@ function auditDevice(row) {
   return { id: row.id, name: row.name };
 }
 
+function deviceChanges(previous, metadata, passwordProvided) {
+  const changes = Object.entries(metadata)
+    .filter(([field, value]) => previous[field] !== value)
+    .map(([field, after]) => ({ field, before: previous[field], after }));
+  if (passwordProvided) changes.push({ field: 'amtPassword', changed: true });
+  return changes;
+}
+
 export function createDevices(runtime) {
   const { store, config, active } = runtime;
+  const now = runtime.now ?? Date.now;
   const targets = createTargetPolicy(config);
   const runningPower = new Set();
   const requests = new Set();
@@ -133,7 +144,10 @@ export function createDevices(runtime) {
   const list = () => store.state.devices;
   const find = id => list().find(row => row.id === id);
   const client = new AmtClient({ resolveTarget });
-  const status = createDeviceStatus({ list, find, client, pollIntervalMs: config.devicePollIntervalMs });
+  const status = createDeviceStatus({
+    list, find, client, storeAuthenticationPause, now, pollIntervalMs: config.devicePollIntervalMs,
+    onAuthenticationRejected: deviceId => logOperationalEvent('amt.auth_failed', { deviceId }),
+  });
   const sessionsFor = id => active.list().filter(session => session.deviceId === id);
 
   function requireDevice(id) {
@@ -151,10 +165,9 @@ export function createDevices(runtime) {
   }
 
   function resolveTarget(reference, service) {
-    return targetFor(requireCurrent(reference), service);
-  }
-
-  function targetFor(row, service) {
+    const row = requireCurrent(reference);
+    const blocked = status.authenticationError(row);
+    if (blocked && !reference.retryAuthentication) throw blocked;
     if (service !== 'wsman' && service !== 'redirection') {
       throw new ApiError(502, 'amt_error', '未知的 AMT 连接类型。');
     }
@@ -163,12 +176,25 @@ export function createDevices(runtime) {
     let cleartext;
     try {
       cleartext = store.unseal(row.credential, row.id);
-      return { ...endpoint, id: row.id, name: row.name, username: row.amtUser, password: cleartext.toString('utf8') };
+      return {
+        ...endpoint, id: row.id, name: row.name, revision: row.connectionRevision,
+        authGeneration: reference.authGeneration,
+        username: row.amtUser, password: cleartext.toString('utf8'),
+      };
     } catch {
       throw new ApiError(502, 'amt_auth_failed', '保存的 AMT 凭据无法读取。');
     } finally {
       cleartext?.fill(0);
     }
+  }
+
+  function storeAuthenticationPause(row, paused) {
+    store.update(draft => {
+      const saved = draft.devices.find(device => device.id === row.id);
+      if (!saved || saved.connectionRevision !== row.connectionRevision) return;
+      if (paused) saved.authProbePaused = true;
+      else delete saved.authProbePaused;
+    });
   }
 
   function toDevice(row, user) {
@@ -185,7 +211,8 @@ export function createDevices(runtime) {
       reachable,
       power,
       amtVersion,
-      activeSessions: user ? sessionsFor(row.id).filter(session => user.role === 'admin' || active.owns(session.id, user.id)) : [],
+      activeSessions: user ? sessionsFor(row.id).map(session =>
+        user.role === 'admin' || active.owns(session.id, user.id) ? session : { ...session, ip: '' }) : [],
       lastConnectedAt: row.lastConnectedAt,
       createdAt: row.createdAt,
     };
@@ -193,7 +220,8 @@ export function createDevices(runtime) {
 
   function powerActions(row, snapshot, user) {
     if (!hasRole(user, 'operator') || !snapshot.reachable) return [];
-    const mediaAvailable = sessionsFor(row.id).some(session => session.kind === 'media');
+    const mediaAvailable = sessionsFor(row.id).some(session => session.kind === 'media' &&
+      active.owns(session.id, user.id) && active.isMediaMounted(session.id));
     return availablePowerActions(snapshot.power.state, snapshot.powerCapabilities, { mediaAvailable });
   }
 
@@ -207,7 +235,7 @@ export function createDevices(runtime) {
       connectionRevision: randomUUID(),
       credential: store.seal(password, id),
       lastConnectedAt: null,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now()).toISOString(),
     };
     store.update(draft => {
       assertUnique(draft.devices, metadata);
@@ -221,13 +249,15 @@ export function createDevices(runtime) {
     targets.assertAllowed(metadata.host, metadata.port, { tls: metadata.tls });
     const endpointChanged = metadata.host !== row.host || metadata.port !== row.port || metadata.tls !== row.tls;
     const connectionChanged = endpointChanged || metadata.amtUser !== row.amtUser || passwordProvided;
-    if (connectionChanged) {
-      requireRecentAuthentication(ctx);
-      if (runningPower.has(row.id)) throw new ApiError(409, 'busy', '这台设备正在执行电源操作。');
+    if (connectionChanged && runningPower.has(row.id)) {
+      throw new ApiError(409, 'busy', '这台设备正在执行电源操作。');
     }
     const replacement = { ...row, ...metadata };
     if (endpointChanged) replacement.lastConnectedAt = null;
-    if (connectionChanged) replacement.connectionRevision = randomUUID();
+    if (connectionChanged) {
+      replacement.connectionRevision = randomUUID();
+      delete replacement.authProbePaused;
+    }
     if (passwordProvided) replacement.credential = store.seal(password, row.id);
     store.update(draft => {
       assertUnique(draft.devices, metadata, row.id);
@@ -237,7 +267,8 @@ export function createDevices(runtime) {
       status.clear(row.id);
       for (const session of sessionsFor(row.id)) active.kick(session.id, 'denied');
     }
-    ctx.audit('device.update', `编辑设备 ${replacement.name}`, true, {}, auditDevice(replacement));
+    const changes = deviceChanges(row, metadata, passwordProvided);
+    if (changes.length) ctx.audit('device.update', `编辑设备 ${replacement.name}`, true, { changes }, auditDevice(replacement));
     ctx.send(200, toDevice(replacement, ctx.user));
   }
 
@@ -254,7 +285,7 @@ export function createDevices(runtime) {
   }
 
   async function detail(ctx, row) {
-    if (ctx.query.get('fresh') === '1' || status.current(row).reachable === null) {
+    if (ctx.query.get('fresh') === '1' || status.needsOverview(row)) {
       const snapshot = await status.refresh(row);
       auditRejectedTarget(ctx, row, snapshot);
       row = requireDevice(row.id);
@@ -270,12 +301,12 @@ export function createDevices(runtime) {
 
   function auditRejectedTarget(ctx, row, snapshot) {
     if (snapshot.error?.code === 'host_not_allowed') {
-      ctx.audit('denied', '设备地址未获准连接。', false, { error: snapshot.error.code }, auditDevice(row));
+      runtime.recordDenial(ctx, snapshot.error, { device: auditDevice(row) });
     }
   }
 
   async function test(ctx, row) {
-    const snapshot = await status.refresh(row);
+    const snapshot = await status.refresh(row, { retryAuthentication: true });
     auditRejectedTarget(ctx, row, snapshot);
     const saved = find(row.id);
     if (!saved || saved.connectionRevision !== row.connectionRevision) {
@@ -299,13 +330,14 @@ export function createDevices(runtime) {
     const operationId = randomUUID();
     let reserved = false;
     let requested = false;
+    let attempt;
     try {
       if (runningPower.has(row.id)) throw notAvailable('上一条电源命令尚未完成。');
       runningPower.add(row.id);
       reserved = true;
       const snapshot = await status.refresh(row);
       if (snapshot.error) throw snapshot.error;
-      requireCurrent(deviceReference(row));
+      requireCurrent(status.reference(row));
       if (!powerActions(row, snapshot, ctx.user).includes(action)) throw notAvailable();
       // 审计成功落盘后才发命令。进程中断时可从意图记录识别尚未确认的结果。
       try {
@@ -315,9 +347,11 @@ export function createDevices(runtime) {
         throw new ApiError(503, 'internal', '操作记录暂时无法写入。');
       }
       requested = true;
-      await client.power(deviceReference(row), action);
+      attempt = status.reference(row);
+      await client.power(attempt, action);
       status.watch(row);
     } catch (error) {
+      if (attempt && isAmtAuthenticationFailure(error)) status.rejectAuthentication(row, attempt.authGeneration);
       const safe = amtApiError(error);
       const summary = requested ? `${row.name} ${label}未获 AMT 确认` : `${row.name} ${label}请求未发出`;
       ctx.audit('power', summary, false,
@@ -332,12 +366,13 @@ export function createDevices(runtime) {
   }
 
   async function readAmt(row, method) {
+    const reference = status.reference(row);
     try {
-      const reference = deviceReference(row);
       const result = await client[method](reference);
       requireCurrent(reference);
       return result;
     } catch (error) {
+      if (isAmtAuthenticationFailure(error)) status.rejectAuthentication(row, reference.authGeneration);
       throw amtApiError(error);
     }
   }
@@ -371,7 +406,11 @@ export function createDevices(runtime) {
   return {
     create,
     destination(id, service) {
-      return targetFor(requireDevice(id), service);
+      return resolveTarget(status.reference(requireDevice(id)), service);
+    },
+    rejectAuthentication(id, revision, authGeneration) {
+      const row = find(id);
+      if (row && row.connectionRevision === revision) status.rejectAuthentication(row, authGeneration);
     },
     noteConnection(id, time) {
       const row = find(id);
@@ -390,6 +429,7 @@ export function createDevices(runtime) {
       if (!ctx.user) throw new ApiError(401, 'unauthenticated', '请先登录。');
       if (!hasRole(ctx.user, requiredRoles[route])) throw new ApiError(403, 'forbidden', '当前账户没有权限。');
       if (closing) throw new ApiError(502, 'device_unreachable', '服务正在关闭。');
+      if (requiresReauthentication.has(route)) requireRecentAuthentication(ctx, now());
       const task = dispatch(ctx, route, match ? requireDevice(match[1]) : null);
       requests.add(task);
       try {

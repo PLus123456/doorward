@@ -80,6 +80,23 @@ function mediaFrameLength(frame) {
   }
 }
 
+function mediaReplyLength(frame) {
+  if (frame.length < 8) return 0;
+  switch (frame[0]) {
+    case 0x41: return frame.length < 30 ? 0 : 30 + frame[29]; // OpenSessionReply
+    case 0x43: // CloseSessionReply
+    case 0x44: // KeepAlivePing
+    case 0x45: // KeepAlivePong
+    case 0x4b: return 8; // Heartbeat
+    case 0x46: return 9; // ResetOccurred
+    case 0x49: return 13; // StatusData
+    case 0x4a: return 11; // ErrorOccurred
+    case 0x50: return 28; // CommandWritten
+    case 0x53: return frame.length < 14 ? 0 : 14 + frame.readUInt16LE(9); // DataFromHost
+    default: throw invalid;
+  }
+}
+
 function dial(target) {
   const family = net.isIP(target.host);
   if (!family) throw invalid;
@@ -92,7 +109,7 @@ function dial(target) {
   return target.tls ? tls.connect(endpoint) : net.createConnection(endpoint);
 }
 
-export function openRedirection({ kind, target, maxBufferedBytes, onReady, onData, onClose }) {
+export function openRedirection({ kind, target, maxBufferedBytes, onReady, onData, onClose, onMediaMounted }) {
   const socket = dial(target);
   let credentials = { username: Buffer.from(target.username), password: target.password };
   let stage = 'start';
@@ -100,6 +117,9 @@ export function openRedirection({ kind, target, maxBufferedBytes, onReady, onDat
   let serialSequence = 1;
   let desktopStage = 0;
   let mediaSequence = 0;
+  let mediaReplySequence = 0;
+  let mediaRegistersRequested = false;
+  const mediaRequests = [];
   let serialHeartbeat;
   let closed = false;
   // 避免后续事件的闭包保留设备的明文密码。
@@ -114,10 +134,10 @@ export function openRedirection({ kind, target, maxBufferedBytes, onReady, onDat
     socket.destroy();
   }
 
-  function fail(reason) {
+  function fail(reason, credentialsRejected = false) {
     if (closed) return;
     close();
-    onClose(reason);
+    onClose(reason, credentialsRejected);
   }
 
   function write(data) {
@@ -213,7 +233,7 @@ export function openRedirection({ kind, target, maxBufferedBytes, onReady, onDat
         ready();
       }
     } else {
-      fail('auth');
+      fail('auth', stage === 'digest' && type === 4 && status === 1);
     }
     return 9 + size;
   }
@@ -232,6 +252,24 @@ export function openRedirection({ kind, target, maxBufferedBytes, onReady, onDat
       case 0x2b: return 8;
       default: throw invalid;
     }
+  }
+
+  function consumeMedia() {
+    const length = mediaReplyLength(incoming);
+    if (!length || incoming.length < length) return 0;
+    if (incoming.readUInt32LE(4) !== mediaReplySequence) throw invalid;
+    mediaReplySequence = (mediaReplySequence + 1) >>> 0;
+    if (incoming[0] === 0x49 && incoming[8] === 3 && mediaRequests.length) {
+      const enabled = mediaRequests.shift();
+      if (incoming.readUInt32LE(9) === 1) onMediaMounted?.(enabled);
+    } else if (incoming[0] === 0x49 && incoming[8] === 2 && mediaRegistersRequested) {
+      onMediaMounted?.((incoming.readUInt32LE(9) & 2) !== 0);
+    } else if (incoming[0] === 0x43) {
+      mediaRequests.length = 0;
+      onMediaMounted?.(false);
+    }
+    onData(incoming.subarray(0, length));
+    return length;
   }
 
   function forward(data) {
@@ -269,6 +307,12 @@ export function openRedirection({ kind, target, maxBufferedBytes, onReady, onDat
             throw invalid;
           }
           length = mediaFrameLength(frame);
+          // 仅 AMT 确认当前会话启用 IDE-R 后才计为挂载。
+          if (frame[0] === 0x48 && frame[8] === 3) {
+            if (frame.length < length || mediaRequests.length >= 8) throw invalid;
+            mediaRegistersRequested = true;
+            mediaRequests.push((frame.readUInt32LE(9) & 1) !== 0);
+          }
           mediaSequence = (mediaSequence + 1) >>> 0;
         }
         if (frame.length < length) throw invalid;
@@ -289,12 +333,12 @@ export function openRedirection({ kind, target, maxBufferedBytes, onReady, onDat
     incoming = incoming.length ? Buffer.concat([incoming, data]) : data;
     try {
       while (!closed && incoming.length) {
-        if (stage === 'ready' && kind !== 'terminal') {
+        if (stage === 'ready' && kind === 'desktop') {
           onData(incoming);
           incoming = Buffer.alloc(0);
           return;
         }
-        const length = stage === 'ready' ? consumeSerial() : consumeHandshake();
+        const length = stage !== 'ready' ? consumeHandshake() : kind === 'terminal' ? consumeSerial() : consumeMedia();
         if (!length) return;
         incoming = incoming.subarray(length);
       }

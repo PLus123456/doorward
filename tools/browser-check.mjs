@@ -80,6 +80,14 @@ try {
     }
     throw new Error('浏览器等待超时：'+name);
   }
+  async function expectNormalClose(kinds, label) {
+    await until(`fetch('/api/audit?type=session.end').then(async response => {
+      if (!response.ok) return false;
+      const {items} = await response.json();
+      return ${JSON.stringify(kinds)}.every(kind => items.some(record =>
+        record.details.kind === kind && record.details.reason === 'user' && record.ok === true));
+    })`, label);
+  }
   const hasApp = await access(new URL('../app/dist/index.html',import.meta.url)).then(() => true,() => false);
   if (hasApp) {
     await visit(demo.app.origin + '/devices/fixture/overview');
@@ -120,13 +128,45 @@ try {
   await until("document.querySelector('#media-status')?.textContent.includes('已连接')",'挂载镜像');
   await until("/读了 [1-9][0-9]* 次/.test(document.querySelector('#media-stats')?.textContent || '')",'设备读取镜像');
   assert.deepEqual(await evaluate('window.violations'),[]);
+  await evaluate("document.querySelector('#close-desktop').click(); document.querySelector('#close-terminal').click();");
   console.log('浏览器通过：登录、首次两步验证、动态桌面、串口、镜像，无演示页 CSP 违规。');
-  await visit(demo.app.origin+'/legacy/?device='+encodeURIComponent(demo.device.id)+'&panel=8&embed=1');
-  await until("document.readyState === 'complete' && location.pathname === '/legacy/'",'高级控制台');
-  await until("document.querySelector('#p8')?.offsetWidth && /192\\.0\\.2\\.20|02[-:]00[-:]00[-:]00[-:]00[-:]20/i.test(document.querySelector('#p8').innerText)",'原版网络面板读回假设备网卡');
+  const deviceId = encodeURIComponent(demo.device.id);
+  const advancedPath = `/devices/${deviceId}/advanced`;
+  await visit(demo.app.origin + (hasApp ? `${advancedPath}/8` : `/legacy/?device=${deviceId}&panel=8&embed=1`));
+  const legacyDocument = hasApp ? "document.querySelector('iframe[title=网络设置]')?.contentDocument" : 'document';
+  await until(`(() => {
+    const panel = (${legacyDocument})?.getElementById('p8');
+    return panel?.offsetWidth && /192\\.0\\.2\\.20|02[-:]00[-:]00[-:]00[-:]00[-:]20/i.test(panel.innerText);
+  })()`, '原版网络面板读回假设备网卡');
+  const pingResponse = await evaluate(`Array.from((${legacyDocument}).querySelectorAll('#p8 tr'))
+    .find(row => row.cells[0]?.textContent.trim() === 'Respond to ping')?.cells[1]?.textContent.trim()`);
+  assert.match(pingResponse ?? '', /ICMP & RMCP response$/);
+  const hasTheme = await access(new URL('../app/legacy-theme.css',import.meta.url)).then(() => true,() => false);
+  if (hasTheme) {
+    await until(`Array.from((${legacyDocument}).styleSheets).some(sheet =>
+      sheet.href?.endsWith('/legacy-theme.css') && sheet.cssRules.length > 0)`, '原版主题样式已加载');
+  }
+  const touches = `(${legacyDocument}).defaultView.performance.getEntriesByName(location.origin + '/api/session/touch')`;
+  assert.equal(await evaluate(`${touches}.length`),0,'高级面板空闲时不发送活动上报。');
+  await evaluate(`(() => {
+    const heading = (${legacyDocument}).querySelector('#p8 h1');
+    heading.tabIndex = -1;
+    heading.focus();
+  })()`);
+  await chrome.call('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown',windowsVirtualKeyCode:40});
+  await until(`${touches}.some(entry => entry.responseStatus === 204)`,'高级面板的真实键盘交互已上报');
   assert.deepEqual(await evaluate('window.violations'),[]);
+  assert.deepEqual(await evaluate(`(${legacyDocument}).defaultView.violations`),[]);
+  console.log('浏览器通过：原版网络面板读回假网卡及 Ping 设置，真实交互已上报，无 CSP 违规。');
+  if (hasApp) {
+    await evaluate(`document.querySelector('a[href="${advancedPath}"]').click()`);
+    await until("!document.querySelector('iframe[title=网络设置]')",'离开高级面板');
+  } else {
+    await visit(demo.app.origin + '/healthz');
+  }
+  await expectNormalClose(['desktop','terminal','advanced'],'远程桌面、串口和高级控制台正常断开的操作记录');
   assert.equal(chrome.exceptions,0,'浏览器工作台、SDK 或高级页存在未处理的脚本异常。');
-  console.log('浏览器通过：原版网络面板读回假设备网卡，无 CSP 违规或未处理的脚本异常。');
+  console.log('浏览器通过：远程桌面、串口终端和高级控制台正常结束均记为成功。');
 } finally {
   try { await chrome?.close(); } finally {
     try { await demo?.close(); } finally { await rm(root,{recursive:true,force:true,maxRetries:3}); }

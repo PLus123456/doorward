@@ -4,11 +4,13 @@ import {
   createRecoveryCodes, dummyPasswordHash, findRecoveryCode, hashPassword, randomToken,
   recoveryCodeHash, sha256, totpSetup, verifyPassword, verifyTotp,
 } from './identity-crypto.mjs';
-import { createSettingsRoutes, expiresAt, sessionIsLive, settingsOf } from './identity-settings.mjs';
+import { createSettingsRoutes, expiresAt, settingsOf } from './identity-settings.mjs';
+import { logOperationalEvent } from './ops-log.mjs';
 
 const minute = 60_000;
 const challengeMs = 5 * minute;
 const enrollmentMs = 10 * minute;
+const tempPasswordMs = 72 * 60 * minute;
 const maxFailureRecords = 8192;
 const roles = new Set(['admin', 'operator', 'viewer']);
 const sessionCookie = 'amt_session';
@@ -23,13 +25,13 @@ function validation(fields) {
   return new ApiError(422, 'validation', '请检查输入。', { fields });
 }
 
-function normalizeUsername(value) {
+export function normalizeUsername(value) {
   if (typeof value !== 'string') return '';
   const normalized = value.trim().toLowerCase();
   return /^[a-z0-9]{3,32}$/.test(normalized) ? normalized : '';
 }
 
-function validateUserInput(body, creating) {
+export function validateUserInput(body, creating) {
   const input = {};
   const fields = {};
   if (creating) {
@@ -56,13 +58,13 @@ function validPasswordInput(value) {
   return typeof value === 'string' && Buffer.byteLength(value) <= 1024;
 }
 
-function assertStrongPassword(password, username) {
+export function assertStrongPassword(password, username) {
   if (!validPasswordInput(password) || [...password].length < 10 || password.toLowerCase() === username) {
     throw new ApiError(422, 'weak_password', '密码至少 10 位，不能和用户名一样，且不能超过 1024 字节。');
   }
 }
 
-function asUser(user) {
+export function asUser(user) {
   return {
     id: user.id, username: user.username, displayName: user.displayName, role: user.role,
     disabled: user.disabled, totpEnabled: Boolean(user.totp),
@@ -75,26 +77,6 @@ function asMe(user, settings) {
     id: user.id, username: user.username, displayName: user.displayName, role: user.role,
     totpEnabled: Boolean(user.totp), mustChangePassword: user.mustChangePassword,
     mustEnrollTotp: settings.requireTotp && !user.totp,
-  };
-}
-
-function sessionBinding(state, session, time) {
-  if (!session) return null;
-  const settings = settingsOf(state);
-  if (!sessionIsLive(session, settings, time)) return null;
-  const user = state.users.find(entry => entry.id === session.userId);
-  if (!user || user.disabled) return null;
-  return { user, settings, session };
-}
-
-function publicBinding({ user, settings, session }) {
-  return {
-    user: asMe(user, settings),
-    session: {
-      id: session.id, csrfToken: session.csrfToken, createdAt: session.createdAt,
-      lastSeenAt: session.lastSeenAt, authenticatedAt: session.authenticatedAt,
-      expiresAt: expiresAt(session, settings),
-    },
   };
 }
 
@@ -123,49 +105,56 @@ function clearCookie(ctx, name) {
   setCookie(ctx, name, '', 0);
 }
 
-function createSession(state, user, ctx, time, previous, reauthenticated = false) {
-  const settings = settingsOf(state);
-  const token = randomToken();
-  const userAgent = ctx.req.headers['user-agent'];
-  const session = {
-    id: randomUUID(), userId: user.id, tokenHash: sha256(token),
-    csrfToken: previous?.csrfToken ?? randomToken(), createdAt: previous?.createdAt ?? time,
-    lastSeenAt: time, authenticatedAt: reauthenticated ? time : previous?.authenticatedAt ?? time,
-    ip: ctx.ip, userAgent: typeof userAgent === 'string' ? userAgent.slice(0, 256) : '',
-  };
-  state.sessions = state.sessions.filter(entry => sessionIsLive(entry, settings, time));
-  state.sessions.push(session);
-  return { token, age: Math.ceil((expiresAt(session, settings) - time) / 1000), session };
-}
-
-function invalidateUser(state, id) {
+export function invalidateUser(state, id) {
   state.sessions = state.sessions.filter(entry => entry.userId !== id);
   state.challenges = state.challenges.filter(entry => entry.userId !== id);
 }
 
 function loginKeys(username, ip) {
-  const keys = [`ip:${sha256(ip)}`];
-  if (username) keys.push(`user:${sha256(username)}`);
+  const source = sha256(ip);
+  const keys = [`ip:${source}`];
+  if (username) keys.push(`account:${sha256(username)}:${source}`);
   return keys;
 }
 
-function remainingLock(state, keys, time) {
-  return Math.max(0, ...keys.map(key => Math.ceil(((state.limits[key]?.lockedUntil ?? 0) - time) / 1000)));
+function accountLimitKeys(limits, username, source) {
+  const account = sha256(username);
+  const prefix = `account:${account}:`;
+  const sourceHash = source ? sha256(source) : null;
+  const removed = new Set();
+  for (const key of Object.keys(limits)) {
+    if (!key.startsWith(prefix)) continue;
+    const address = key.slice(prefix.length);
+    if (sourceHash && address !== sourceHash) continue;
+    removed.add(key);
+    if (Object.hasOwn(limits, `ip:${address}`)) removed.add(`ip:${address}`);
+  }
+  if (sourceHash && Object.hasOwn(limits, `ip:${sourceHash}`)) removed.add(`ip:${sourceHash}`);
+  if (Object.hasOwn(limits, `user:${account}`)) removed.add(`user:${account}`);
+  return removed;
 }
 
-function recordFailure(state, keys, time) {
-  for (const [key, entry] of Object.entries(state.limits)) {
-    if (entry.expiresAt <= time) delete state.limits[key];
-  }
-  const records = Object.keys(state.limits).length + keys.filter(key => !state.limits[key]).length;
-  if (records > maxFailureRecords) return null;
-  const settings = settingsOf(state);
-  const expires = time + settings.lockoutMin * minute;
-  for (const key of keys) {
-    const count = (state.limits[key]?.count ?? 0) + 1;
-    state.limits[key] = { count, expiresAt: expires, lockedUntil: count >= settings.maxLoginFailures ? expires : 0 };
-  }
-  return remainingLock(state, keys, time);
+export function clearAccountLoginLimits(state, username, source) {
+  const keys = accountLimitKeys(state.limits, username, source);
+  clearFailures(state, keys);
+  return keys.size;
+}
+
+function remainingLock(limits, keys, time) {
+  return Math.max(0, ...keys.map(key => Math.ceil(((limits[key]?.lockedUntil ?? 0) - time) / 1000)));
+}
+
+function liveFailureEntry(key, entry, time) {
+  return !key.startsWith('user:') && entry?.expiresAt > time;
+}
+
+function failureTableFull(limits, keys, time) {
+  const rows = Object.entries(limits);
+  if (rows.length + keys.length < maxFailureRecords) return false;
+  const occupied = rows.filter(([key, entry]) => liveFailureEntry(key, entry, time)).length;
+  if (occupied >= maxFailureRecords) return true;
+  const additional = keys.filter(key => !liveFailureEntry(key, limits[key], time)).length;
+  return occupied + additional > maxFailureRecords;
 }
 
 function clearFailures(state, keys) {
@@ -177,15 +166,23 @@ function lockedError(seconds) {
   return new ApiError(429, 'locked', `输错太多次，${minutes} 分 ${seconds % 60} 秒后再试。`, { retryAfterSec: seconds });
 }
 
-function usernameTaken(state, username) {
+export function usernameTaken(state, username) {
   return state.users.some(user => user.username === username) || state.retiredUsernames?.includes(username);
 }
 
-function newUser(input, passwordHash, time, temporary) {
+export function newUser(input, passwordHash, time, temporary = false) {
   return {
     id: randomUUID(), ...input, passwordHash, mustChangePassword: temporary,
+    tempPasswordExpiresAt: temporary ? time + tempPasswordMs : null,
     disabled: false, createdAt: new Date(time).toISOString(), lastLoginAt: null, totp: null,
   };
+}
+
+function temporaryPasswordExpired(user, time) {
+  if (!user.mustChangePassword) return false;
+  // 旧状态没有签发时间，按账号创建时间保守估算。
+  const deadline = user.tempPasswordExpiresAt ?? Date.parse(user.createdAt) + tempPasswordMs;
+  return !Number.isFinite(deadline) || deadline <= time;
 }
 
 function userById(state, id) {
@@ -208,7 +205,7 @@ function guardAgainstSelf(actor, target) {
 
 export function requireRecentAuthentication(ctx, time = Date.now()) {
   if (!Number.isFinite(ctx.session?.authenticatedAt) || ctx.session.authenticatedAt + 5 * minute <= time) {
-    throw new ApiError(403, 'reauth_required', '请重新登录后再执行此操作。');
+    throw new ApiError(403, 'reauth_required', '这一步要再验证一次身份。');
   }
 }
 
@@ -225,7 +222,7 @@ export async function createFirstAdmin(runtime, { username, displayName = userna
     return asUser(admin);
   });
   runtime.audit?.record({
-    type: 'user.create', user: user.username, ip: '本机', ok: true,
+    type: 'user.create', uid: user.id, user: user.username, ip: '本机', ok: true,
     summary: '通过命令行创建首个管理员', details: { username: user.username },
   });
   return user;
@@ -235,6 +232,9 @@ export function createIdentity(runtime) {
   const { store } = runtime;
   const now = runtime.now ?? Date.now;
   const dummyHash = dummyPasswordHash();
+  const recentActivity = new Map();
+  const mediaHolds = new Map();
+  const pendingFailures = new Map();
   let passwordWork = 0;
 
   async function derive(operation, ...args) {
@@ -249,13 +249,62 @@ export function createIdentity(runtime) {
     }
   }
 
+  function recentAt(session) {
+    return Math.max(session.lastSeenAt, recentActivity.get(session.id) ?? 0);
+  }
+
+  function idleExpiresAt(session, settings) {
+    return mediaHolds.has(session.id) ? null : recentAt(session) + settings.idleTimeoutMin * minute;
+  }
+
+  function sessionIsLive(session, settings, time) {
+    const idleDeadline = idleExpiresAt(session, settings);
+    return expiresAt(session, settings) > time && (idleDeadline === null || idleDeadline > time);
+  }
+
+  function sessionBinding(state, session, time) {
+    if (!session) return null;
+    const settings = settingsOf(state);
+    if (!sessionIsLive(session, settings, time)) return null;
+    const user = state.users.find(entry => entry.id === session.userId);
+    if (!user || user.disabled) return null;
+    return { user, settings, session };
+  }
+
+  function publicBinding({ user, settings, session }, time) {
+    return {
+      user: asMe(user, settings),
+      session: {
+        id: session.id, csrfToken: session.csrfToken, createdAt: session.createdAt,
+        lastSeenAt: mediaHolds.has(session.id) ? time : recentAt(session), authenticatedAt: session.authenticatedAt,
+        expiresAt: expiresAt(session, settings), idleExpiresAt: idleExpiresAt(session, settings),
+      },
+    };
+  }
+
+  function createSession(state, user, ctx, time, previous) {
+    const settings = settingsOf(state);
+    const token = randomToken();
+    const userAgent = ctx.req.headers['user-agent'];
+    const session = {
+      id: randomUUID(), userId: user.id, tokenHash: sha256(token),
+      csrfToken: previous?.csrfToken ?? randomToken(), createdAt: previous?.createdAt ?? time,
+      lastSeenAt: time, authenticatedAt: previous?.authenticatedAt ?? time,
+      ip: ctx.ip, userAgent: typeof userAgent === 'string' ? userAgent.slice(0, 256) : '',
+    };
+    state.sessions = state.sessions.filter(entry => sessionIsLive(entry, settings, time));
+    state.sessions.push(session);
+    return { token, age: Math.ceil((expiresAt(session, settings) - time) / 1000) };
+  }
+
   function bindingById(state, id, time) {
     return sessionBinding(state, state.sessions.find(entry => entry.id === id), time);
   }
 
   function validateSession(id) {
-    const binding = bindingById(store.state, id, now());
-    return binding ? publicBinding(binding) : null;
+    const time = now();
+    const binding = bindingById(store.state, id, time);
+    return binding ? publicBinding(binding, time) : null;
   }
 
   function authenticate(ctx) {
@@ -266,15 +315,66 @@ export function createIdentity(runtime) {
     const time = now();
     const binding = sessionBinding(store.state, store.state.sessions.find(entry => entry.tokenHash === hash), time);
     if (!binding) return;
-    if (binding.session.lastSeenAt < time) {
-      const session = store.update(state => {
-        const record = state.sessions.find(entry => entry.id === binding.session.id);
-        record.lastSeenAt = time;
-        return record;
-      });
-      binding.session = session;
+    Object.assign(ctx, publicBinding(binding, time));
+  }
+
+  function touchSession(id) {
+    const time = now();
+    const binding = bindingById(store.state, id, time);
+    if (!binding) return false;
+    if (time > recentAt(binding.session)) recentActivity.set(id, time);
+    return true;
+  }
+
+  function holdMedia(id) {
+    if (!touchSession(id)) return null;
+    mediaHolds.set(id, (mediaHolds.get(id) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const held = mediaHolds.get(id);
+      if (!held) return;
+      if (held > 1) mediaHolds.set(id, held - 1);
+      else {
+        touchSession(id);
+        mediaHolds.delete(id);
+      }
+    };
+  }
+
+  function limitsWithPending(state) {
+    return pendingFailures.size ? { ...state.limits, ...Object.fromEntries(pendingFailures) } : state.limits;
+  }
+
+  function mergeFailures(state, keys, time) {
+    for (const key of keys) {
+      const value = pendingFailures.get(key);
+      if (liveFailureEntry(key, value, time)) state.limits[key] = value;
+      else delete state.limits[key];
     }
-    Object.assign(ctx, publicBinding(binding));
+    for (const [key, value] of Object.entries(state.limits)) {
+      if (!liveFailureEntry(key, value, time)) delete state.limits[key];
+    }
+  }
+
+  function forgetFailures(keys) {
+    for (const key of keys) pendingFailures.delete(key);
+  }
+
+  function flushIdentityState() {
+    if (!recentActivity.size && !mediaHolds.size && !pendingFailures.size) return;
+    const time = now();
+    store.update(state => {
+      const settings = settingsOf(state);
+      for (const session of state.sessions) {
+        if (expiresAt(session, settings) <= time) continue;
+        session.lastSeenAt = mediaHolds.has(session.id) ? Math.max(recentAt(session), time) : recentAt(session);
+      }
+      if (pendingFailures.size) mergeFailures(state, pendingFailures.keys(), time);
+    });
+    recentActivity.clear();
+    pendingFailures.clear();
   }
 
   function requireActor(ctx, state = store.state, admin = false) {
@@ -291,24 +391,49 @@ export function createIdentity(runtime) {
   }
 
   function auditLogin(ctx, type, summary, phase, user = null) {
-    if (phase.startsWith('account.')) user = ctx.user?.username ?? null;
-    runtime.audit.record({ type, user, ip: ctx.ip, summary, ok: type === 'login.ok', details: { phase } });
+    const row = {
+      type, user: user?.username ?? null, uid: user?.id ?? null, ip: ctx.ip, summary,
+      ok: type === 'login.ok', details: { phase, route: `POST ${ctx.path}` },
+    };
+    if (row.ok) runtime.audit.record(row);
+    else if (phase.startsWith('account.')) runtime.audit.denial(row);
+    else runtime.audit.anonymous(row);
   }
 
-  function checkLoginLock(ctx, keys, time, phase) {
-    const retry = remainingLock(store.state, keys, time);
-    if (!retry) return;
-    auditLogin(ctx, 'login.locked', '锁定期间尝试认证', phase);
-    throw lockedError(retry);
-  }
-
-  function failLogin(ctx, keys, time, phase, error) {
-    const retry = store.update(state => recordFailure(state, keys, time));
-    auditLogin(ctx, 'login.fail', '认证失败', phase);
-    if (retry === null) throw new ApiError(429, 'rate_limited', '请求太频繁，请稍后再试。', { retryAfterSec: 60 });
+  function checkLoginLimit(ctx, keys, time, phase, user) {
+    const limits = limitsWithPending(store.state);
+    const retry = remainingLock(limits, keys, time);
     if (retry) {
-      auditLogin(ctx, 'login.locked', '连续认证失败，已锁定', phase);
+      auditLogin(ctx, 'login.locked', '锁定期间尝试认证', phase, user);
       throw lockedError(retry);
+    }
+    if (failureTableFull(limits, keys, time)) {
+      auditLogin(ctx, 'login.locked', '认证计数已满，暂时拒绝认证', phase, user);
+      throw new ApiError(429, 'rate_limited', '请求太频繁，请稍后再试。', { retryAfterSec: 60 });
+    }
+  }
+
+  function failLogin(ctx, keys, time, phase, error, user) {
+    const state = store.state;
+    const limits = limitsWithPending(state);
+    const settings = settingsOf(state);
+    const expiresAt = time + settings.lockoutMin * minute;
+    let locked = false;
+    for (const key of keys) {
+      const previous = liveFailureEntry(key, limits[key], time) ? limits[key].count : 0;
+      const count = previous + 1;
+      const lockedUntil = count >= settings.maxLoginFailures ? expiresAt : 0;
+      pendingFailures.set(key, { count, expiresAt, lockedUntil });
+      if (lockedUntil) locked = true;
+    }
+    if (locked) {
+      store.update(draft => mergeFailures(draft, keys, time));
+      forgetFailures(keys);
+    }
+    auditLogin(ctx, 'login.fail', '认证失败', phase, user);
+    if (locked) {
+      auditLogin(ctx, 'login.locked', '连续认证失败，已锁定', phase, user);
+      throw lockedError(Math.ceil((expiresAt - time) / 1000));
     }
     throw error;
   }
@@ -328,7 +453,7 @@ export function createIdentity(runtime) {
 
   function finishLogin(ctx, user, session, phase, oldSessionId) {
     if (oldSessionId) runtime.active?.revokeSession(oldSessionId);
-    auditLogin(ctx, 'login.ok', '登录成功', phase, user.username);
+    auditLogin(ctx, 'login.ok', '登录成功', phase, user);
     clearCookie(ctx, challengeCookie);
     setCookie(ctx, sessionCookie, session.token, session.age);
     ctx.send(200, { next: 'done' });
@@ -337,15 +462,18 @@ export function createIdentity(runtime) {
   async function login(ctx) {
     const username = normalizeUsername(ctx.body.username);
     const keys = loginKeys(username, ctx.ip);
-    checkLoginLock(ctx, keys, now(), 'password');
-    const candidate = store.state.users.find(entry => entry.username === username && !entry.disabled);
+    const startedAt = now();
+    const account = store.state.users.find(entry => entry.username === username);
+    checkLoginLimit(ctx, keys, startedAt, 'password', account);
+    const canLogin = account && !account.disabled && !temporaryPasswordExpired(account, startedAt);
     const validInput = validPasswordInput(ctx.body.password);
-    const matches = await derive(verifyPassword, validInput ? ctx.body.password : '', candidate?.passwordHash ?? dummyHash);
+    const matches = await derive(verifyPassword, validInput ? ctx.body.password : '', canLogin ? account.passwordHash : dummyHash);
     const time = now();
-    checkLoginLock(ctx, keys, time, 'password');
-    const current = store.state.users.find(entry => entry.id === candidate?.id && !entry.disabled);
-    if (!validInput || !matches || !current || current.passwordHash.digest !== candidate.passwordHash.digest) {
-      failLogin(ctx, keys, time, 'password', badCredentials());
+    const current = store.state.users.find(entry => entry.username === username);
+    checkLoginLimit(ctx, keys, time, 'password', current);
+    if (!validInput || !matches || !canLogin || !current || current.id !== account.id || current.disabled ||
+        temporaryPasswordExpired(current, time) || current.passwordHash.digest !== account.passwordHash.digest) {
+      failLogin(ctx, keys, time, 'password', badCredentials(), current);
     }
     const result = store.update(state => {
       const user = userById(state, current.id);
@@ -362,6 +490,7 @@ export function createIdentity(runtime) {
       return { token, oldSessionId };
     });
     if (result.session) {
+      forgetFailures(keys);
       finishLogin(ctx, current, result.session, 'password', result.oldSessionId);
       return;
     }
@@ -371,33 +500,43 @@ export function createIdentity(runtime) {
     ctx.send(200, { next: 'totp' });
   }
 
+  function verifySecondFactor(user, body, time) {
+    const recovery = Object.hasOwn(body, 'recoveryCode');
+    if (!user?.totp || recovery === Object.hasOwn(body, 'code')) return null;
+    if (recovery) {
+      const index = findRecoveryCode(user.totp.recoveryHashes, body.recoveryCode);
+      return index < 0 ? null : { index };
+    }
+    const secret = store.unseal(user.totp.envelope, `totp:${user.id}`);
+    const counter = verifyTotp(secret, body.code, time, user.totp.lastUsed);
+    return counter === null ? null : { counter };
+  }
+
+  function consumeFactor(user, factor) {
+    if (!factor) return;
+    if (factor.counter !== undefined) user.totp.lastUsed = factor.counter;
+    else user.totp.recoveryHashes.splice(factor.index, 1);
+  }
+
   function totpLogin(ctx) {
     const time = now();
     const hash = presentedHash(ctx, challengeCookie);
     const challenge = store.state.challenges.find(entry => entry.tokenHash === hash && entry.ip === ctx.ip && entry.expiresAt > time);
-    const user = store.state.users.find(entry => entry.id === challenge?.userId && !entry.disabled);
+    const user = store.state.users.find(entry => entry.id === challenge?.userId);
     const keys = loginKeys(user?.username, ctx.ip);
     const phase = Object.hasOwn(ctx.body, 'recoveryCode') ? 'recovery' : 'totp';
-    checkLoginLock(ctx, keys, time, phase);
-    let counter = null;
-    let recovery = -1;
-    if (user?.totp && !(Object.hasOwn(ctx.body, 'code') && Object.hasOwn(ctx.body, 'recoveryCode'))) {
-      if (phase === 'recovery') {
-        recovery = findRecoveryCode(user.totp.recoveryHashes, ctx.body.recoveryCode);
-      } else {
-        const secret = store.unseal(user.totp.envelope, `totp:${user.id}`);
-        counter = verifyTotp(secret, ctx.body.code, time, user.totp.lastUsed);
-      }
-    }
-    if (counter === null && recovery < 0) failLogin(ctx, keys, time, phase, badCode());
+    checkLoginLimit(ctx, keys, time, phase, user);
+    const factor = user && !user.disabled && !temporaryPasswordExpired(user, time)
+      ? verifySecondFactor(user, ctx.body, time) : null;
+    if (!factor) failLogin(ctx, keys, time, phase, badCode(), user);
     const result = store.update(state => {
       const mutable = userById(state, user.id);
-      if (counter !== null) mutable.totp.lastUsed = counter;
-      if (recovery >= 0) mutable.totp.recoveryHashes.splice(recovery, 1);
+      consumeFactor(mutable, factor);
       state.challenges = state.challenges.filter(entry => entry.tokenHash !== hash);
       const oldSessionId = discardPresentedSession(state, ctx);
       return { session: rememberLogin(state, mutable, keys, time, ctx), oldSessionId };
     });
+    forgetFailures(keys);
     finishLogin(ctx, user, result.session, phase, result.oldSessionId);
   }
 
@@ -425,13 +564,19 @@ export function createIdentity(runtime) {
     });
   }
 
+  function reportActivity(ctx) {
+    if (!touchSession(ctx.session?.id)) throw unauthenticated();
+    ctx.send(204);
+  }
+
   function listSessions(ctx) {
     const { user, session, settings } = requireActor(ctx);
     const time = now();
     const entries = store.state.sessions.filter(entry => entry.userId === user.id && sessionIsLive(entry, settings, time));
-    entries.sort((one, next) => next.lastSeenAt - one.lastSeenAt);
+    const seenAt = entry => mediaHolds.has(entry.id) ? time : recentAt(entry);
+    entries.sort((one, next) => seenAt(next) - seenAt(one));
     ctx.send(200, entries.map(entry => ({
-      id: entry.id, createdAt: new Date(entry.createdAt).toISOString(), lastSeenAt: new Date(entry.lastSeenAt).toISOString(),
+      id: entry.id, createdAt: new Date(entry.createdAt).toISOString(), lastSeenAt: new Date(seenAt(entry)).toISOString(),
       ip: entry.ip, userAgent: entry.userAgent, current: entry.id === session.id,
     })));
   }
@@ -453,23 +598,49 @@ export function createIdentity(runtime) {
   async function verifyAccountPassword(ctx, password, phase) {
     const { user } = requireActor(ctx);
     const keys = loginKeys(user.username, ctx.ip);
-    checkLoginLock(ctx, keys, now(), phase);
+    checkLoginLimit(ctx, keys, now(), phase, user);
     const valid = validPasswordInput(password);
     const matches = await derive(verifyPassword, valid ? password : '', user.passwordHash);
-    requireActor(ctx);
-    checkLoginLock(ctx, keys, now(), phase);
-    if (!valid || !matches) failLogin(ctx, keys, now(), phase, badCredentials());
+    const current = requireActor(ctx).user;
+    const time = now();
+    checkLoginLimit(ctx, keys, time, phase, current);
+    if (!valid || !matches || current.passwordHash.digest !== user.passwordHash.digest) {
+      failLogin(ctx, keys, time, phase, badCredentials(), current);
+    }
     return keys;
   }
 
-  function rotateSession(ctx, update, type, summary, reauthenticated) {
+  async function reauthenticate(ctx) {
+    const phase = 'account.reauth';
+    const keys = await verifyAccountPassword(ctx, ctx.body.password, phase);
+    const { user, settings } = requireActor(ctx);
+    const time = now();
+    checkLoginLimit(ctx, keys, time, phase, user);
+    if (settings.requireTotp && !user.totp) throw new ApiError(403, 'setup_required', '请先完成首次设置。');
+    const factor = verifySecondFactor(user, ctx.body, time);
+    if (user.totp && !factor) failLogin(ctx, keys, time, phase, badCode(), user);
+    store.update(state => {
+      const binding = requireActor(ctx, state);
+      consumeFactor(binding.user, factor);
+      binding.session.authenticatedAt = time;
+      binding.session.lastSeenAt = Math.max(binding.session.lastSeenAt, time);
+      clearFailures(state, keys);
+    });
+    forgetFailures(keys);
+    auditLogin(ctx, 'login.ok', '再次验证身份成功', phase, user);
+    ctx.send(204);
+  }
+
+  function rotateSession(ctx, update, type, summary, keys) {
     const time = now();
     const replacement = store.update(state => {
-      const { user, session, settings } = requireActor(ctx, state);
-      update(state, user, session, settings);
+      const { user, session } = requireActor(ctx, state);
+      update(user);
+      clearFailures(state, keys);
       invalidateUser(state, user.id);
-      return createSession(state, user, ctx, time, session, reauthenticated);
+      return createSession(state, user, ctx, time, session);
     });
+    forgetFailures(keys);
     runtime.active?.revokeUser(ctx.user.id);
     ctx.audit(type, summary);
     clearCookie(ctx, challengeCookie);
@@ -482,12 +653,12 @@ export function createIdentity(runtime) {
     if (ctx.body.current === ctx.body.next) throw new ApiError(422, 'weak_password', '新密码不能和当前密码一样。');
     const keys = await verifyAccountPassword(ctx, ctx.body.current, 'account.password');
     const passwordHash = await derive(hashPassword, ctx.body.next);
-    checkLoginLock(ctx, keys, now(), 'account.password');
-    rotateSession(ctx, (state, mutable) => {
+    checkLoginLimit(ctx, keys, now(), 'account.password', requireActor(ctx).user);
+    rotateSession(ctx, mutable => {
       mutable.passwordHash = passwordHash;
       mutable.mustChangePassword = false;
-      clearFailures(state, keys);
-    }, 'account.password', '修改密码', true);
+      mutable.tempPasswordExpiresAt = null;
+    }, 'account.password', '修改密码', keys);
     ctx.send(204);
   }
 
@@ -516,33 +687,36 @@ export function createIdentity(runtime) {
     if (!session.enrollment || session.enrollment.expiresAt <= time) throw badCode();
     const secret = store.unseal(session.enrollment.envelope, `totp-enrollment:${user.id}:${session.id}`);
     const keys = loginKeys(user.username, ctx.ip);
-    checkLoginLock(ctx, keys, time, 'account.totp');
+    checkLoginLimit(ctx, keys, time, 'account.totp', user);
     const counter = verifyTotp(secret, ctx.body.code, time);
-    if (counter === null) failLogin(ctx, keys, time, 'account.totp', badCode());
+    if (counter === null) failLogin(ctx, keys, time, 'account.totp', badCode(), user);
     const recoveryCodes = createRecoveryCodes();
-    rotateSession(ctx, (state, mutable) => {
+    rotateSession(ctx, mutable => {
       mutable.totp = { envelope: store.seal(secret, `totp:${mutable.id}`), lastUsed: counter, recoveryHashes: recoveryCodes.map(recoveryCodeHash) };
-      clearFailures(state, keys);
-    }, 'account.totp', '开启两步验证', false);
+    }, 'account.totp', '开启两步验证', keys);
     ctx.send(200, { recoveryCodes });
   }
 
   async function disableTotp(ctx) {
     const mustKeepTotp = () => new ApiError(409, 'totp_required', '系统要求开启两步验证。');
-    if (requireActor(ctx).settings.requireTotp) throw mustKeepTotp();
+    const initial = requireActor(ctx);
+    if (initial.settings.requireTotp) throw mustKeepTotp();
+    requireRecentAuthentication(initial, now());
     const keys = await verifyAccountPassword(ctx, ctx.body.password, 'account.totp');
-    const { user, settings } = requireActor(ctx);
+    const actor = requireActor(ctx);
+    const { user, settings } = actor;
     if (settings.requireTotp) throw mustKeepTotp();
+    requireRecentAuthentication(actor, now());
     if (!user.totp) throw new ApiError(409, 'not_available', '两步验证尚未开启。');
     const secret = store.unseal(user.totp.envelope, `totp:${user.id}`);
     const time = now();
+    checkLoginLimit(ctx, keys, time, 'account.totp', user);
     if (verifyTotp(secret, ctx.body.code, time, user.totp.lastUsed) === null) {
-      failLogin(ctx, keys, time, 'account.totp', badCode());
+      failLogin(ctx, keys, time, 'account.totp', badCode(), user);
     }
-    rotateSession(ctx, (state, mutable) => {
+    rotateSession(ctx, mutable => {
       mutable.totp = null;
-      clearFailures(state, keys);
-    }, 'account.totp', '关闭两步验证', true);
+    }, 'account.totp', '关闭两步验证', keys);
     ctx.send(204);
   }
 
@@ -552,9 +726,9 @@ export function createIdentity(runtime) {
   }
 
   function requireManagement(ctx, state = store.state) {
-    const { user } = requireActor(ctx, state, true);
-    requireRecentAuthentication(ctx, now());
-    return user;
+    const actor = requireActor(ctx, state, true);
+    requireRecentAuthentication(actor, now());
+    return actor.user;
   }
 
   async function createUser(ctx) {
@@ -592,19 +766,27 @@ export function createIdentity(runtime) {
     ctx.send(200, result.user);
   }
 
+  function removeAccountFailures(state, username) {
+    const keys = accountLimitKeys(limitsWithPending(state), username);
+    clearFailures(state, keys);
+    return keys;
+  }
+
   async function resetPassword(ctx, id) {
     const actor = requireManagement(ctx);
     guardAgainstSelf(actor, userById(store.state, id));
     const tempPassword = randomToken();
     const passwordHash = await derive(hashPassword, tempPassword);
-    const username = store.update(state => {
+    const { username, keys } = store.update(state => {
       requireManagement(ctx, state);
       const user = userById(state, id);
       user.passwordHash = passwordHash;
       user.mustChangePassword = true;
+      user.tempPasswordExpiresAt = now() + tempPasswordMs;
       invalidateUser(state, id);
-      return user.username;
+      return { username: user.username, keys: removeAccountFailures(state, user.username) };
     });
+    forgetFailures(keys);
     runtime.active?.revokeUser(id);
     ctx.audit('user.update', '重置用户密码', true, { username });
     ctx.send(200, { tempPassword });
@@ -612,13 +794,14 @@ export function createIdentity(runtime) {
 
   function resetTotp(ctx, id) {
     const actor = requireManagement(ctx);
-    const username = store.update(state => {
+    const { username, keys } = store.update(state => {
       const user = userById(state, id);
       guardAgainstSelf(actor, user);
       user.totp = null;
       invalidateUser(state, id);
-      return user.username;
+      return { username: user.username, keys: removeAccountFailures(state, user.username) };
     });
+    forgetFailures(keys);
     runtime.active?.revokeUser(id);
     ctx.audit('user.update', '重置用户的两步验证', true, { username });
     ctx.send(204);
@@ -626,15 +809,16 @@ export function createIdentity(runtime) {
 
   function deleteUser(ctx, id) {
     const actor = requireManagement(ctx);
-    const username = store.update(state => {
+    const { username, keys } = store.update(state => {
       const user = userById(state, id);
       guardAdminChange(state, actor, user);
       state.users = state.users.filter(entry => entry.id !== id);
       state.retiredUsernames ??= [];
       state.retiredUsernames.push(user.username);
       invalidateUser(state, id);
-      return user.username;
+      return { username: user.username, keys: removeAccountFailures(state, user.username) };
     });
+    forgetFailures(keys);
     runtime.active?.revokeUser(id);
     ctx.audit('user.delete', '删除用户', true, { username });
     ctx.send(204);
@@ -645,14 +829,19 @@ export function createIdentity(runtime) {
     'POST /api/auth/totp': totpLogin,
     'POST /api/auth/logout': logout,
     'GET /api/session': getSession,
+    'POST /api/session/touch': reportActivity,
     'GET /api/account/sessions': listSessions,
     'POST /api/account/password': changePassword,
+    'POST /api/account/reauth': reauthenticate,
     'POST /api/account/totp/setup': beginEnrollment,
     'POST /api/account/totp/enable': enableTotp,
     'POST /api/account/totp/disable': disableTotp,
     'GET /api/users': listUsers,
     'POST /api/users': createUser,
-    ...createSettingsRoutes(runtime, ctx => requireActor(ctx, store.state, true)),
+    ...createSettingsRoutes(runtime, ctx => {
+      if (ctx.method === 'PATCH') requireManagement(ctx);
+      else requireActor(ctx, store.state, true);
+    }),
   };
 
   const userRoutes = {
@@ -682,5 +871,29 @@ export function createIdentity(runtime) {
     return false;
   }
 
-  return { authenticate, handle, validateSession };
+  let flushWarning = false;
+  function saveIdentityState() {
+    try {
+      flushIdentityState();
+      flushWarning = false;
+    } catch (error) {
+      if (!flushWarning) logOperationalEvent('session.activity_write_failed', { error });
+      flushWarning = true;
+    }
+  }
+  const activityTimer = setInterval(saveIdentityState, minute);
+  activityTimer.unref();
+
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearInterval(activityTimer);
+    saveIdentityState();
+    recentActivity.clear();
+    mediaHolds.clear();
+    pendingFailures.clear();
+  }
+
+  return { authenticate, handle, validateSession, sessionIsLive, touchSession, holdMedia, close };
 }

@@ -48,6 +48,13 @@ export function validPort(port) {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
+export function formatAllowedTargets(rules = []) {
+  return rules.map(({ address, ports }) => {
+    const host = address.includes(':') ? `[${address}]` : address;
+    return `${host}:${[...new Set(ports)].join(',')}`;
+  });
+}
+
 function makeRule(entry) {
   const cidr = typeof entry?.address === 'string' ? entry.address.split('/') : [];
   const address = normalizeAddress(cidr[0]);

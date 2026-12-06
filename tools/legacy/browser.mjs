@@ -1,5 +1,5 @@
 import { LEGACY_PANELS, validateLegacyRequest } from './legacy-parameters.mjs';
-import { bindLegacyEvents } from './legacy-events.mjs';
+import { bindLegacyEvents, trackLegacyActivity } from './legacy-events.mjs';
 import { createLegacyComm, parseStorageListing, validStoragePath } from './legacy-transport.mjs';
 
 const { fields, value: request } = validateLegacyRequest(new URLSearchParams(location.search));
@@ -9,6 +9,12 @@ const eventPrefix = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte
 function showStatus(message) {
   document.getElementById('id_messageviewstr').textContent = message;
   window.go(100, 1);
+}
+
+function showRequestTimeout() {
+  const status = document.getElementById('legacy-request-status');
+  status.textContent = 'AMT 请求超时，请重试。';
+  status.hidden = false;
 }
 
 function finishLoad() {
@@ -30,15 +36,6 @@ window.legacyPage = Object.freeze({
   validStoragePath,
   eventPrefix,
 });
-window.CreateWsmanComm = () => createLegacyComm({
-  deviceId: request.deviceId,
-  origin: location.origin,
-  onClosed: (message) => {
-    window.disconnect();
-    showStatus(message);
-  },
-});
-
 document.documentElement.classList.toggle('legacy-embedded', request.embed);
 document.documentElement.classList.remove('legacy-loading');
 if (Object.keys(fields).length) {
@@ -46,10 +43,25 @@ if (Object.keys(fields).length) {
 } else if (request.deviceId === null) {
   showStatus('请从设备的「高级」栏目选择面板。');
 } else {
+  const activity = trackLegacyActivity(document);
+  window.CreateWsmanComm = () => createLegacyComm({
+    deviceId: request.deviceId,
+    origin: location.origin,
+    onSession: activity.start,
+    onTimeout: showRequestTimeout,
+    onClosed: (message) => {
+      activity.stop();
+      window.disconnect();
+      showStatus(message);
+    },
+  });
   bindLegacyEvents(eventPrefix, window.legacyStaticHandlers);
   window.startup();
   window.connect();
-  window.addEventListener('pagehide', () => window.wsstack?.comm.CancelAllQueries(999));
+  window.addEventListener('pagehide', () => {
+    activity.stop();
+    window.wsstack?.comm.CancelAllQueries(999);
+  });
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) showStatus('高级控制台已断开。请重新打开此面板。');
   });

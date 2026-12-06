@@ -75,7 +75,7 @@ const closedMessages = new Map([
 ]);
 
 // 保留上游协议栈使用的队列接口。每条高级连接同一时间只处理一条请求。
-export function createLegacyComm({ deviceId, origin, onClosed, request = fetch, Socket = WebSocket }) {
+export function createLegacyComm({ deviceId, origin, onClosed, onSession, onTimeout, request = fetch, Socket = WebSocket }) {
   const comm = { PendingAjax: [], ActiveAjaxCount: 0, FailAllError: 0, amtVersion: null };
   const lifecycle = new AbortController();
   let socket;
@@ -89,7 +89,7 @@ export function createLegacyComm({ deviceId, origin, onClosed, request = fetch, 
     comm.PendingAjax.length = 0;
     active = null;
     comm.ActiveAjaxCount = 0;
-    if (socket && socket.readyState < Socket.CLOSING) socket.close();
+    if (socket && socket.readyState < Socket.CLOSING) socket.close(message ? 4500 : 1000);
     if (message) onClosed(message);
   }
 
@@ -122,7 +122,11 @@ export function createLegacyComm({ deviceId, origin, onClosed, request = fetch, 
       endpoint.protocol = endpoint.protocol === 'https:' ? 'wss:' : 'ws:';
       endpoint.searchParams.set('ticket', ticket);
       socket = new Socket(endpoint.href);
-      socket.addEventListener('open', pump, { once: true });
+      socket.addEventListener('open', () => {
+        if (lifecycle.signal.aborted) return;
+        onSession?.(csrfToken);
+        pump();
+      }, { once: true });
       socket.addEventListener('message', receive);
       socket.addEventListener('close', (event) => {
         stop(closedMessages.get(event.code) ?? '高级控制台连接已关闭。');
@@ -170,6 +174,7 @@ export function createLegacyComm({ deviceId, origin, onClosed, request = fetch, 
     const { callback, tag } = active;
     active = null;
     comm.ActiveAjaxCount = 0;
+    if (response.status === 504 && onTimeout) queueMicrotask(onTimeout);
     try {
       callback(data, response.status, tag);
     } finally {

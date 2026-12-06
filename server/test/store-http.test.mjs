@@ -119,7 +119,12 @@ test('真实 HTTP 审计按角色隔离，CSV 可取消且保护公式，已知 
   const file = readdirSync(config.dataDir).find((name) => /^audit\.[0-9]{16}\.jsonl$/.test(name));
   const auditPath = join(config.dataDir, file);
   chmodSync(auditPath, 0o400);
+  // 分页只查索引，实际追加时发现故障后，所有写入和就绪检查一起闭锁。
+  assert.throws(() => audit.record({ type: 'settings.update', user: account.username, ip: '本机', summary: '测试写入' }));
   assert.equal((await admin('GET', '/api/audit')).status, 503);
+  const health = await admin('GET','/healthz');
+  assert.equal(health.status,503);
+  assert.deepEqual(health.data,{ok:false});
   chmodSync(auditPath, 0o600);
   const blockedUser = 'blockedaccount';
   const blocked = await admin('POST', '/api/users', { username: blockedUser, displayName: '断言账户', role: 'viewer' });

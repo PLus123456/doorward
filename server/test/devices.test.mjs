@@ -66,15 +66,19 @@ async function fixture(t) {
   fake = await startFakeAmt({
     socketPath: config.localFake.wsmanSocket, username, password: amtPassword, offSoftStaysOn: true,
   });
-  app = await startServer(config);
+  app = await startServer({ ...config });
   // 账户的两步验证另有测试。这组验证三种角色经过真实会话执行设备操作。
   app.runtime.store.update(state => { state.settings.requireTotp = false; });
   const account = { username: 'administrator', displayName: '设备管理员', password: password() };
   const user = await createFirstAdmin(app.runtime, account);
   const makeApi = () => api(app.origin, [amtPassword, wrongPassword]);
-  const admin = makeApi();
-  assert.equal((await admin('POST', '/api/auth/login', account)).status, 200);
-  assert.equal((await admin('GET', '/api/session')).status, 200);
+  async function signInAdmin() {
+    const admin = makeApi();
+    assert.equal((await admin('POST', '/api/auth/login', account)).status, 200);
+    assert.equal((await admin('GET', '/api/session')).status, 200);
+    return admin;
+  }
+  const admin = await signInAdmin();
   async function addRole(role) {
     const account = { username: role + 'account', displayName: role, role };
     const created = await admin('POST', '/api/users', account);
@@ -87,25 +91,39 @@ async function fixture(t) {
     assert.equal((await call('GET', '/api/session')).status, 200);
     return call;
   }
-  return { app, fake, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir };
+  return {
+    app, fake, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir,
+    reauthAdmin: () => admin('POST', '/api/account/reauth', { password: account.password }),
+    async restart() {
+      await app.close();
+      app = await startServer({ ...config });
+      return { app, admin: await signInAdmin() };
+    },
+  };
 }
 
-async function waitForPower(apiCall, state) {
+async function waitForDevice(apiCall, accept) {
   const deadline = Date.now() + 6_000;
   do {
     const list = await apiCall('GET', '/api/devices');
     assert.equal(list.status, 200);
     const row = list.data[0];
-    if (row.reachable && row.power.state === state) return row;
+    if (row && accept(row)) return row;
     await delay(50);
   } while (Date.now() < deadline);
-  assert.fail(`缓存没有更新为电源状态 ${state}`);
+  assert.fail('没有读到预期的设备缓存状态');
+}
+
+function waitForPower(apiCall, state) {
+  return waitForDevice(apiCall, row => row.reachable && row.power.state === state);
 }
 
 test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权限及状态按契约返回', async t => {
-  const { app, fake, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir } = await fixture(t);
+  const { app, fake, admin, addRole, makeApi, user, host, username, amtPassword, wrongPassword, dataDir, reauthAdmin } =
+    await fixture(t);
   const { active, audit, devices, store } = app.runtime;
   const input = { name: '演示设备', host, amtUser: username, amtPassword };
+  assert.deepEqual((await admin('GET', '/api/system')).data.allowedTargets, [host + ':16992,16994']);
   assert.equal((await makeApi()('GET', '/api/devices')).status, 401);
   const invalid = await admin('POST', '/api/devices', { ...input, amtPassword: undefined, host: 'host.invalid' });
   assert.equal(invalid.status, 422);
@@ -118,6 +136,14 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
     assert.equal(blocked.data.error, 'host_not_allowed');
   }
 
+  const ageVerification = () => store.update(state => {
+    state.sessions.find(session => session.userId === user.id).authenticatedAt = Date.now() - 6 * 60_000;
+  });
+  ageVerification();
+  const addNeedsVerification = await admin('POST', '/api/devices', input);
+  assert.equal(addNeedsVerification.status, 403);
+  assert.equal(addNeedsVerification.data.error, 'reauth_required');
+  assert.equal((await reauthAdmin()).status, 204);
   const created = await admin('POST', '/api/devices', input);
   assert.equal(created.status, 201);
   assert.equal(created.data.hasPassword, true);
@@ -165,6 +191,31 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
   assert.equal((await operator('PATCH', path, { note: '越权修改' })).status, 403);
   assert.equal((await operator('DELETE', path)).status, 403);
   assert.equal((await operator('POST', path + '/test')).status, 403);
+
+  let mediaMounted = false;
+  const mediaId = randomUUID();
+  const mediaIp = '192.0.2.28';
+  const operatorUser = (await operator('GET', '/api/session')).data.user;
+  active.add({ id: mediaId, kind: 'media', user: operatorUser.username, deviceId: id, deviceName: input.name,
+    since: new Date().toISOString(), ip: mediaIp }, {
+    userId: operatorUser.id, isMediaMounted: () => mediaMounted, close: () => active.remove(mediaId),
+  });
+  const playing = async caller => (await caller('GET', path)).data;
+  assert.equal((await playing(operator)).activeSessions[0].ip, mediaIp);
+  assert.equal((await playing(viewer)).activeSessions[0].ip, '');
+  assert.equal((await playing(admin)).activeSessions[0].ip, mediaIp);
+  assert.deepEqual((await viewer('GET', '/api/active-sessions')).data, []);
+  assert.equal((await operator('GET', '/api/active-sessions')).data.length, 1);
+  assert.ok(!(await playing(operator)).availablePowerActions.includes('reset-ider-cd'));
+  mediaMounted = true;
+  assert.ok((await playing(operator)).availablePowerActions.includes('reset-ider-cd'));
+  assert.ok(!(await playing(admin)).availablePowerActions.includes('reset-ider-cd'));
+  assert.equal((await admin('POST', path + '/power', { action: 'reset-ider-cd' })).status, 409);
+  mediaMounted = false;
+  assert.equal((await operator('POST', path + '/power', { action: 'reset-ider-cd' })).status, 409);
+  mediaMounted = true;
+  assert.equal((await operator('POST', path + '/power', { action: 'reset-ider-cd' })).status, 202);
+  active.remove(mediaId);
 
   const hardware = await viewer('GET', path + '/hardware');
   assert.equal(hardware.status, 200);
@@ -218,7 +269,8 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
   const inUse = await admin('GET', path);
   assert.equal(inUse.data.activeSessions.length, 1);
   assert.equal(inUse.data.lastConnectedAt, since);
-  assert.deepEqual((await operator('GET', path)).data.activeSessions, []);
+  assert.deepEqual((await operator('GET', path)).data.activeSessions, [{ ...inUse.data.activeSessions[0], ip: '' }]);
+  assert.deepEqual((await operator('GET', '/api/active-sessions')).data, []);
   assert.equal((await admin('DELETE', path)).status, 409);
   assert.equal((await admin('PATCH', path, { note: '仅改备注' })).status, 200);
   assert.equal(stored().credential === originalEnvelope, true);
@@ -243,13 +295,19 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
   assert.equal((await admin('POST', path + '/test')).data.ok, false);
   store.update(state => Object.assign(state.devices[0], { host, connectionRevision: randomUUID() }));
 
-  store.update(state => {
-    state.sessions.find(session => session.userId === user.id).authenticatedAt = Date.now() - 6 * 60_000;
-  });
-  const stale = await admin('PATCH', path, { amtPassword: wrongPassword });
-  assert.equal(stale.status, 403);
-  assert.equal(stale.data.error, 'reauth_required');
-  assert.equal((await admin('PATCH', path, { note: '会话仍可编辑备注' })).status, 200);
+  ageVerification();
+  for (const [method, mutationPath, body] of [
+    ['PATCH', path, { amtPassword: wrongPassword }],
+    ['PATCH', path, { note: '已验证后编辑' }],
+    ['DELETE', path],
+  ]) {
+    const stale = await admin(method, mutationPath, body);
+    assert.equal(stale.status, 403);
+    assert.equal(stale.data.error, 'reauth_required');
+    assert.equal(stale.data.message, '这一步要再验证一次身份。');
+  }
+  assert.equal((await reauthAdmin()).status, 204);
+  assert.equal((await admin('PATCH', path, { note: '已验证后编辑' })).status, 200);
 
   const lastGood = (await viewer('GET', path + '?fresh=1')).data;
   await fake.close();
@@ -273,8 +331,67 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
   assert.deepEqual(operations.map(entry => entry.details.phase), ['result', 'requested']);
   assert.equal(operations[0].details.operationId, operations[1].details.operationId);
   assert.ok(records.some(entry => entry.type === 'power' && !entry.ok && entry.details.error === 'amt_auth_failed'));
+  const deviceUpdates = records.filter(entry => entry.type === 'device.update').flatMap(entry => entry.details.changes);
+  assert.ok(deviceUpdates.some(change => change.field === 'note' && change.before === '' && change.after === '仅改备注'));
+  assert.deepEqual(deviceUpdates.filter(change => change.field === 'amtPassword'), [
+    { field: 'amtPassword', changed: true }, { field: 'amtPassword', changed: true },
+  ]);
   for (const file of readdirSync(dataDir).filter(file => file === 'state.json' || file.endsWith('.jsonl'))) {
     const content = readFileSync(join(dataDir, file), 'utf8');
     for (const secret of [amtPassword, wrongPassword]) assert.ok(!content.includes(secret), '设备凭据出现在持久化文件内');
+  }
+});
+
+test('后台只读电源，凭据被拒后跨重启暂停，手动测试或改凭据才恢复', async t => {
+  const logLines = [];
+  t.mock.method(console, 'error', (line) => logLines.push(String(line)));
+  const { fake, admin, host, username, amtPassword, wrongPassword, restart } = await fixture(t);
+  const added = await admin('POST', '/api/devices', {
+    name: '状态测试设备', host, amtUser: username, amtPassword,
+  });
+  assert.equal(added.status, 201);
+  const path = '/api/devices/' + added.data.id;
+  await waitForPower(admin, 'on');
+  const powerOnly = fake.stats();
+  assert.equal(powerOnly.credentialChecks, 2);
+  const overview = await admin('GET', path);
+  assert.equal(overview.status, 200);
+  assert.ok(overview.data.overview);
+  assert.ok(fake.stats().credentialChecks > powerOnly.credentialChecks + 2);
+
+  fake.setPassword(wrongPassword);
+  await waitForDevice(admin, row => row.reachable === false);
+  const rejected = fake.stats();
+  assert.equal((await admin('GET', path + '?fresh=1')).data.reachable, false);
+  assert.equal((await admin('GET', path + '/hardware')).data.error, 'amt_auth_failed');
+  assert.equal((await admin('PATCH', path, { note: '编辑备注不恢复探测' })).status, 200);
+  await delay(2_100);
+  assert.deepEqual(fake.stats(), rejected);
+  assert.equal((await admin('POST', path + '/test')).data.ok, false);
+  assert.equal(fake.stats().credentialChecks, rejected.credentialChecks + 1);
+
+  const beforeRestart = fake.stats();
+  const { app, admin: restarted } = await restart();
+  assert.equal((await restarted('GET', path + '?fresh=1')).data.reachable, false);
+  await delay(1_100);
+  assert.deepEqual(fake.stats(), beforeRestart);
+  fake.setPassword(amtPassword);
+  assert.equal((await restarted('POST', path + '/test')).data.ok, true);
+  assert.equal((await restarted('GET', path)).data.reachable, true);
+
+  fake.setPassword(wrongPassword);
+  const older = app.runtime.devices.destination(added.data.id, 'wsman');
+  await waitForDevice(restarted, row => row.reachable === false);
+  assert.equal((await restarted('PATCH', path, { amtPassword: wrongPassword })).status, 200);
+  app.runtime.devices.rejectAuthentication(added.data.id, older.revision, older.authGeneration);
+  await waitForPower(restarted, 'on');
+
+  const rejectionLogs = logLines.filter(line => line.includes('amt.auth_failed'));
+  assert.equal(rejectionLogs.length, 2);
+  for (const line of rejectionLogs) {
+    const record = JSON.parse(line);
+    assert.deepEqual(Object.keys(record).sort(), ['deviceId', 'event', 'level', 'message', 'time']);
+    assert.equal(record.deviceId, added.data.id);
+    assert.ok(!line.includes(amtPassword) && !line.includes(wrongPassword) && !line.includes(username));
   }
 });

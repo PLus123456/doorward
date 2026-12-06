@@ -89,3 +89,37 @@ export function bindLegacyEvents(eventPrefix, staticHandlers) {
     });
   }
 }
+
+export function trackLegacyActivity(document, { request = fetch, now = () => performance.now() } = {}) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let csrfToken;
+  let nextReportAt = -Infinity;
+
+  function stop() {
+    csrfToken = undefined;
+    controller.abort();
+  }
+
+  async function report(event) {
+    // 只查看浏览器的事件来源，不读取键值、元素内容或其他输入。
+    if (!event.isTrusted || !csrfToken || signal.aborted || document.visibilityState !== 'visible') return;
+    const time = now();
+    if (time < nextReportAt) return;
+    nextReportAt = time + 60_000;
+    try {
+      const response = await request('/api/session/touch', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+        headers: { 'X-CSRF-Token': csrfToken },
+      });
+      if (response.status === 401 || response.status === 403) stop();
+    } catch {
+      // 暂时无法报告时，等节流间隔后的下一次用户交互。
+    }
+  }
+
+  for (const type of ['pointerdown', 'wheel', 'keydown']) {
+    document.addEventListener(type, report, { capture: true, passive: true, signal });
+  }
+  return { start: (token) => { csrfToken = token; }, stop };
+}

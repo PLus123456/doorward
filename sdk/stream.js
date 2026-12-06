@@ -12,20 +12,26 @@ const messages = Object.freeze({
 
 const wsReasons = new Map([
     [4401, 'denied'], [4403, 'auth'], [4408, 'timeout'], [4409, 'busy'],
-    [4410, 'disabled'], [4422, 'unreachable'], [4423, 'kicked'], [1000, 'user'], [1011, 'error'],
+    [4410, 'disabled'], [4422, 'unreachable'], [4423, 'kicked'], [1000, 'user'], [1001, 'user'], [1011, 'error'],
 ]);
 
 const apiReasons = new Map([
     ['unauthenticated', 'denied'], ['forbidden', 'denied'], ['setup_required', 'denied'],
-    ['csrf', 'denied'], ['not_found', 'unreachable'], ['busy', 'busy'],
+    ['csrf', 'denied'], ['not_found', 'denied'], ['host_not_allowed', 'denied'], ['busy', 'busy'],
     ['device_unreachable', 'unreachable'], ['amt_auth_failed', 'auth'],
     ['not_available', 'disabled'],
 ]);
 
+const statusReasons = new Map([[401, 'denied'], [403, 'denied'], [409, 'busy']]);
+
+function requestOptions(signal) {
+    return { cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal };
+}
+
 async function connectionTicket(deviceId, kind, signal) {
-    const options = { cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal };
+    const options = requestOptions(signal);
     const session = await fetch('/api/session', options);
-    if (!session.ok) return { reason: session.status === 401 ? 'denied' : 'error' };
+    if (!session.ok) return { reason: statusReasons.get(session.status) ?? 'error' };
     const { csrfToken } = await session.json();
     if (typeof csrfToken !== 'string') return { reason: 'error' };
 
@@ -35,12 +41,13 @@ async function connectionTicket(deviceId, kind, signal) {
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
         body: JSON.stringify({ deviceId, kind }),
     });
-    const result = await response.json();
     if (!response.ok) {
-        return { reason: apiReasons.get(result.error) ?? 'error', message: result.message };
+        const result = await response.json().catch(() => null);
+        return { reason: apiReasons.get(result?.error) ?? statusReasons.get(response.status) ?? 'error', message: result?.message };
     }
+    const result = await response.json();
     if (typeof result.ticket !== 'string' || !result.ticket) return { reason: 'error' };
-    return { ticket: result.ticket };
+    return { ticket: result.ticket, expiresAt: Date.parse(result.expiresAt) };
 }
 
 function notify(callback, ...args) {
@@ -86,9 +93,10 @@ export function openStream({ deviceId, kind, onReady, onBytes, onClose, extraSta
         statsTimer = undefined;
         requests.abort();
         if (socket) {
+            socket.onopen = null;
             socket.onmessage = null;
             socket.onclose = null;
-            if (socket.readyState < 2) socket.close();
+            if (socket.readyState < 2) socket.close(reason === 'user' ? 1000 : reason === 'timeout' ? 4408 : 4500);
             socket = undefined;
         }
         onClose?.();
@@ -149,9 +157,25 @@ export function openStream({ deviceId, kind, onReady, onBytes, onClose, extraSta
         }
     }
 
+    async function rejectedHandshake(expiresAt) {
+        // 浏览器没有 WebSocket 握手的 HTTP 状态码，只复核现有会话，不再申请票据。
+        try {
+            const response = await fetch('/api/session', requestOptions(requests.signal));
+            if ([401, 403].includes(response.status)) return finish('denied');
+            if (response.ok) {
+                const { user } = await response.json();
+                if (user && (!['admin', 'operator'].includes(user.role) || user.mustEnrollTotp || user.mustChangePassword)) {
+                    return finish('denied');
+                }
+            }
+        } catch {}
+        finish(Date.now() >= expiresAt ? 'timeout' : 'error');
+    }
+
     async function connect() {
         if (state === 'closed') return;
-        connectTimer = setTimeout(() => finish('timeout'), 25000);
+        // 桌面开始前可能有两次各自完成 Digest 的 WS-Man 同意请求。
+        connectTimer = setTimeout(() => finish('timeout'), kind === 'desktop' ? 75000 : 25000);
         try {
             const result = await connectionTicket(deviceId, kind, requests.signal);
             if (state === 'closed') return;
@@ -161,13 +185,17 @@ export function openStream({ deviceId, kind, onReady, onBytes, onClose, extraSta
             url.searchParams.set('ticket', result.ticket);
             socket = new WebSocket(url);
             socket.binaryType = 'arraybuffer';
+            let opened = false;
+            socket.onopen = () => { opened = true; };
             socket.onmessage = receive;
             socket.onclose = event => {
                 const reason = wsReasons.get(event.code);
-                finish(reason ?? (ready ? 'error' : 'unreachable'), reason ? event.reason : undefined);
+                if (reason) finish(reason, event.reason);
+                else if (!opened && !ready && event.code === 1006) void rejectedHandshake(result.expiresAt);
+                else finish('error');
             };
         } catch {
-            finish('unreachable', '连不上跳板机。');
+            finish('error', '连不上跳板机。');
         }
     }
 

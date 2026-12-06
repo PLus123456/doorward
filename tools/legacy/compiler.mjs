@@ -64,6 +64,9 @@ function prepareMarkup(html, hasTheme) {
 
   html = replaceRequired(html, /^ +<p id="go1".*\n/m, '');
   html = replaceRegion(html, '            <div id="id_mainarea_frame"', '            <div id="id_mainarea_pad"');
+  html = replaceRequired(html, / {12}<div id="id_mainarea_pad"[^>]*>\n/,
+    '            <div id="id_mainarea_pad" style="padding:8px;overflow-x:hidden">\n'
+    + '                <p id="legacy-request-status" role="status" hidden></p>\n');
   html = replaceRegion(html, '                <div id="p0">', '                <div id="p8"');
   html = replaceRequired(html, /            <div id="dialog26"[\s\S]*?^            <\/div>\n/m, '');
   html = replaceRequired(html, 'onchange=showAdvPowerDlgChange()', '');
@@ -123,6 +126,12 @@ function prepareConsole(script) {
   script = replaceRequired(script, 'if (currentView == 0) go(1, 1); // If we are at the loading screen, most to System Status screen', '');
   script = replaceRegion(script, '            // Reset the status after possible KVM removal', '        // Ask to synchronize the Intel AMT clock',
     '            if (amtstack !== stack) return;\n            amtsysstate = responses;\n            updateSystemStatus();\n        }\n\n');
+  script = replaceRequired(script, /^ {20}x \+= TableEntry\("Respond to ping".*\n/m,
+    '                    const ping = gs.PingResponseEnabled, rmcp = gs.RmcpPingResponseEnabled;\n'
+    + '                    const known = [false, true, 0, 1].includes(ping) && [false, true, 0, 1].includes(rmcp);\n'
+    + '                    const labels = ["Disabled", "ICMP response", "RMCP response", "ICMP & RMCP response"];\n'
+    + '                    const response = known ? labels[Number(ping) + 2 * Number(rmcp)] : "未读到状态";\n'
+    + '                    x += TableEntry("Respond to ping", addLinkConditional(response, "showPingActionDlg()", known && xxAccountAdminName));\n');
   script = replaceRequired(script, "amtsysstate['CIM_ElementSettingData'].responses;", "amtsysstate['CIM_ElementSettingData'].responses ?? [];");
   script = replaceRequired(script, "amtsysstate['AMT_BootCapabilities'].response['UEFIWiFiCoExistenceAndProfileShare'] != null", "amtsysstate['AMT_BootCapabilities'].response?.['UEFIWiFiCoExistenceAndProfileShare'] != null");
   script = replaceRequired(script, "if ((amtversion > 5) && (amtsysstate['IPS_IPv6PortSettings'].status == 200)) {",
@@ -134,6 +143,9 @@ function prepareConsole(script) {
     "request.open('GET', new URL('scriptblocks.txt', legacyAssetUrl).href, true);");
   script = replaceRequired(script, "            QV('id_mainarea_frame', false);\n", '');
   script = replaceRequired(script, '        function go(x, force) {', '        function go(x, force) {\n            if (x !== 100 && !legacyPage.allowsPanel(x)) return;');
+  script = replaceRequired(script, '        function errcheck(s, stack) {\n            if (wsstack == null || amtstack != stack) return true;',
+    '        function errcheck(s, stack) {\n            if (wsstack == null || amtstack != stack) return true;\n'
+    + '            if (s === 504) return true; // 适配器已显示这次失败，队列仍可继续。');
   script = replaceRequired(script, /^ {12}console\.log\('wifiepsettinginput'.*\n {12}console\.log\('netAuthProfile'.*\n {12}console\.log\('netAuthSettingsClientCert'.*\n {12}console\.log\('netAuthSettingsServerCaCert'.*\n/m, '');
   script = replaceRequired(script, '        startup();', '');
   return script;

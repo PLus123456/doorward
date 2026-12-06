@@ -21,7 +21,7 @@ const BACKUP_INFO = Buffer.from('amt-console/backup/v1');
 class ArchiveError extends Error {}
 
 function checkedName(name) {
-  return name === 'state.json' || name === 'audit-checkpoint.json' || /^audit\.[0-9]{16}\.jsonl$/.test(name);
+  return name === 'state.json' || /^audit(?:-anon)?(?:-checkpoint\.json|\.[0-9]{16}\.jsonl)$/.test(name);
 }
 
 async function inputFile(path) {

@@ -19,7 +19,7 @@ const filePattern = /^audit\.[0-9]{16}\.jsonl$/;
 
 function fixture(t, config = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'amt-store-test-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t?.after(() => rmSync(directory, { recursive: true, force: true }));
   return { dataDir: join(directory, 'data'), keyFile: join(directory, 'secrets', 'master.key'), ...config };
 }
 
@@ -38,11 +38,16 @@ async function readCsv(stream) {
 }
 
 function startFixture(t, configOptions) {
-  const config = fixture(t, configOptions);
+  const config = fixture(null, configOptions);
+  let store, audit;
+  t.after(() => {
+    try { audit?.close(); } finally {
+      try { store?.close(); } finally { rmSync(join(config.dataDir, '..'), { recursive: true, force: true }); }
+    }
+  });
   initKey(config);
-  const store = openStore(config);
-  const audit = openAudit(config, store);
-  t.after(() => { audit.close(); store.close(); });
+  store = openStore(config);
+  audit = openAudit(config, store);
   return { config, store, audit };
 }
 
@@ -177,7 +182,126 @@ test('审计分页及筛选限制非管理员，CSV 转义并移除敏感字段'
   assert.ok(!(await readCsv(audit.csv(new URLSearchParams()))).includes(fake));
   assert.ok(!auditFiles(config).some((file) => readFileSync(file, 'utf8').includes(fake)));
   assert.deepEqual(login.details, { safe: { nested: [{ ok: true }] } });
-  assert.deepEqual(verifyAudit(config), { records: 4, lastSequence: 4 });
+  assert.equal(audit.query(new URLSearchParams(), null).total, 4);
+  assert.deepEqual(verifyAudit(config), { records: 3, lastSequence: 3 });
+  audit.close();
+  assert.deepEqual(verifyAudit(config), { records: 3, lastSequence: 3, anonymousRecords: 1, anonymousLastSequence: 0 });
+});
+
+test('匿名失败在同一窗口按来源和类别合并，重开后归属及次数仍正确', async (t) => {
+  const start = Date.parse('2026-01-01T10:00:00.000Z');
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const { config, store, audit: initial } = startFixture(t);
+  let audit = initial;
+  const params = new URLSearchParams('type=login.fail');
+  const scoped = (id, username) => audit.query(params, { id, username });
+  const failure = (uid, user, route) => audit.anonymous({ type: 'login.fail', uid, user, ip: '192.0.2.14', details: { route } });
+  failure('uid-alex', 'alex', 'POST /api/auth/login');
+  failure('uid-sam', 'sam', 'POST /api/auth/totp');
+  failure('uid-alex', 'alex', 'POST /api/auth/login');
+  failure(null, null, 'POST /api/auth/login');
+  assert.deepEqual(verifyAudit(config), { records: 0, lastSequence: 0 });
+  assert.equal(audit.query(params, null).total, 1);
+  const [own] = scoped('uid-alex', 'alex').items;
+  assert.equal(own.user, null);
+  assert.equal(own.ip, '192.0.2.14');
+  assert.deepEqual(own.details, { account: 'alex', route: 'POST /api/auth/login', count: 2 });
+  assert.equal(scoped('other-uid', 'alex').total, 0);
+  assert.equal((await readCsv(audit.csv(params))).includes('uid-alex'), false);
+  initial.close();
+  const checkpoint = join(config.dataDir, 'audit-anon-checkpoint.json');
+  const pending = readFileSync(checkpoint);
+  assert.deepEqual(verifyAudit(config), { records: 0, lastSequence: 0, anonymousRecords: 1, anonymousLastSequence: 0 });
+
+  audit = openAudit(config, store);
+  try {
+    now += 20_000;
+    failure('uid-sam', 'sam', 'POST /api/auth/totp');
+    const [aggregate] = audit.query(params, null).items;
+    assert.equal(aggregate.id, own.id);
+    assert.equal(aggregate.details.count, 5);
+    assert.deepEqual(aggregate.details.accounts, [{ account: 'alex', count: 2 }, { account: 'sam', count: 2 }]);
+    assert.deepEqual(scoped('uid-sam', 'sam').items[0].details, { account: 'sam', route: 'POST /api/auth/totp', count: 2 });
+    now = start + 60_000;
+  } finally {
+    audit.close();
+  }
+  // 模拟完整匿名追加已写入、检查点还未切换时中断。
+  writeFileSync(checkpoint, pending);
+  assert.deepEqual(verifyAudit(config), { records: 0, lastSequence: 0, anonymousRecords: 1, anonymousLastSequence: 1 });
+  audit = openAudit(config, store);
+  try {
+    assert.equal(audit.query(params, null).total, 1);
+    assert.equal(audit.query(params, null).items[0].details.count, 5);
+  } finally {
+    audit.close();
+  }
+  const verifier = new URL('../../tools/verify-audit.mjs', import.meta.url);
+  const checked = spawnSync(process.execPath, [
+    verifier.pathname, '--data-dir', config.dataDir, '--key-file', config.keyFile,
+  ], { encoding: 'utf8' });
+  assert.equal(checked.status, 0);
+  assert.match(checked.stdout, /匿名审计校验通过/);
+  const [file] = readdirSync(config.dataDir).filter((name) => /^audit-anon\.[0-9]{16}\.jsonl$/.test(name));
+  const path = join(config.dataDir, file);
+  const bytes = readFileSync(path, 'utf8');
+  writeFileSync(path, bytes.replace('192.0.2.14', '192.0.2.15'));
+  assert.throws(() => verifyAudit(config), /audit-anon\..*第 1 行/);
+});
+
+test('匿名桶和磁盘轮转有独立上限，关闭认证拒绝队列后可校验', (t) => {
+  let now = Date.parse('2026-01-01T10:00:00.000Z');
+  t.mock.method(Date, 'now', () => now);
+  const { config, store, audit: initial } = startFixture(t, { auditMaxBytes: 8192 });
+  const primary = record(initial, { uid: 'principal', type: 'advanced.op', details: { method: 'GetStatus' } });
+  for (let i = 0; i < 8; i++) initial.denial({ type: 'denied', uid: 'principal', user: 'alex',
+    ip: '192.0.2.1', details: { route: 'POST /api/devices/:id/power', error: 'forbidden' } });
+  assert.deepEqual(verifyAudit(config), { records: 1, lastSequence: 1 });
+  assert.equal(initial.query(new URLSearchParams(), { id: 'principal', username: 'alex' }).total, 9);
+  assert.equal(initial.query(new URLSearchParams(), { id: 'impostor', username: 'alex' }).total, 0);
+  initial.close();
+  assert.deepEqual(verifyAudit(config), { records: 9, lastSequence: 9 });
+
+  const scoped = new URLSearchParams('type=advanced.op');
+  for (let minute = 0; minute < 18; minute++) {
+    const audit = openAudit(config, store);
+    try {
+      for (let source = 1; source <= 128; source++) {
+        audit.anonymous({ type: 'denied', ip: '198.51.100.' + source,
+          details: { route: 'GET /api/devices', error: 'unauthenticated' } });
+      }
+      assert.deepEqual(audit.query(scoped, null).items, [primary]);
+      now += 60_000;
+    } finally {
+      audit.close();
+    }
+  }
+  const diskBytes = readdirSync(config.dataDir).filter((name) => name.startsWith('audit-anon'))
+    .reduce((sum, name) => sum + lstatSync(join(config.dataDir, name)).size, 0);
+  assert.ok(diskBytes <= 1024 * 1024);
+  const verified = verifyAudit(config);
+  assert.equal(verified.records, 9);
+  assert.equal(verified.anonymousLastSequence, 18 * 97);
+  assert.ok(verified.anonymousRecords < verified.anonymousLastSequence);
+});
+
+test('查询从元数据算总数，仅按分页读取并校验需要的磁盘记录', (t) => {
+  let now = Date.parse('2026-01-01T10:00:00.000Z');
+  t.mock.method(Date, 'now', () => now);
+  const { config, audit } = startFixture(t);
+  record(audit);
+  const [older] = auditFiles(config);
+  now += day;
+  const newest = record(audit, { uid: 'principal' });
+  chmodSync(older, 0o400);
+  try {
+    assert.deepEqual(audit.query(new URLSearchParams('pageSize=1'), null), { items: [newest], total: 2, page: 1, pageSize: 1 });
+    assert.throws(() => audit.query(new URLSearchParams('page=2&pageSize=1'), null), { status: 503, code: 'internal' });
+  } finally {
+    chmodSync(older, 0o600);
+  }
+  assert.deepEqual(verifyAudit(config), { records: 2, lastSequence: 2 });
 });
 
 test('CSV 快照在追加和轮转时保留原顺序及记录边界', async (t) => {
@@ -222,7 +346,11 @@ test('背压期间只允许一个 CSV 导出，中断立即释放轮转分段', 
   const controller = new AbortController();
   let started;
   const waiting = new Promise((resolve) => { started = resolve; });
-  const sink = new Writable({ highWaterMark: 1, write() { started(); } });
+  let chunks = 0;
+  const sink = new Writable({ highWaterMark: 1, write(_chunk, _encoding, done) {
+    if (++chunks === 1) done();
+    else started();
+  } });
   const transfer = pipeline(csv, sink, { signal: controller.signal });
   const aborted = assert.rejects(transfer, { name: 'AbortError' });
   try {

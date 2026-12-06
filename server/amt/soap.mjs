@@ -124,12 +124,15 @@ export class SoapFault extends AmtError {
 }
 
 export class Wsman {
-  constructor(options) {
+  constructor({ operationDeadline, ...options }) {
     this.options = options;
+    this.operationDeadline = operationDeadline;
     this.serverVersion = null;
   }
 
   async #call(resource, action, body) {
+    // 只在启动下一条请求前检查整体预算，让单条请求始终拥有完整超时。
+    if (this.operationDeadline !== undefined && Date.now() >= this.operationDeadline) throw new AmtError('device_unreachable');
     const response = await requestWsman({ ...this.options, body: requestDocument(resource, action, body) });
     this.serverVersion ??= response.serverVersion;
     if (response.status === 400 || response.status === 404 || response.status === 403) throw new SoapFault(response.status);

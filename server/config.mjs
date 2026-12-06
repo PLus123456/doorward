@@ -19,6 +19,24 @@ function flag(raw, field) {
   return raw[field] === true;
 }
 
+export function normalizeWebhookUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return null;
+  const text = value.trim();
+  if (!text) return '';
+  let url;
+  try { url = new URL(text); } catch { return null; }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      url.href.includes('#') || url.href.length > 2048) return null;
+  return url.href;
+}
+
+function configuredWebhook(raw) {
+  const field = Object.hasOwn(raw, 'webhookUrl') ? 'webhookUrl' : 'webhookOrigin';
+  const url = normalizeWebhookUrl(raw[field] ?? '');
+  if (url === null || (field === 'webhookOrigin' && url && url !== new URL(url).origin + '/')) invalid(field);
+  return url;
+}
+
 export function parseConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) invalid('config');
   const dataDir = absolute(raw.dataDir, 'dataDir');
@@ -54,15 +72,9 @@ export function parseConfig(raw) {
   } : undefined;
   const allowedTargets = raw.allowedTargets ?? [];
   if (!Array.isArray(allowedTargets) || (mode === 'demo' && allowedTargets.some(rule => rule.address !== localFake.host))) invalid('allowedTargets');
-  let webhookOrigin = '';
-  if (raw.webhookOrigin) {
-    const hook = new URL(raw.webhookOrigin);
-    if (!['https:', 'http:'].includes(hook.protocol) || hook.href !== hook.origin + '/') invalid('webhookOrigin');
-    webhookOrigin = hook.origin;
-  }
   return {
     host, port, origin: url.origin, dataDir, keyFile, tls, allowHttp, trustProxy, mode, localFake,
-    allowedTargets, webhookOrigin, allowDestructiveOperations,
+    allowedTargets, webhookUrl: configuredWebhook(raw), allowDestructiveOperations,
     auditMaxBytes: number(raw,'auditMaxBytes',32*1024*1024, 4096, 1024**3),
     auditRetentionDays: number(raw,'auditRetentionDays',365,1,3650),
     maxBodyBytes: number(raw,'maxBodyBytes',64*1024,1024,1024*1024),
