@@ -10,13 +10,17 @@ import { readMasterKey, readPrivateFile, readStateSnapshot, syncDirectory, write
 
 const MAIN = { stem: 'audit', file: /^audit\.([0-9]{16})\.jsonl$/, flag: 'auditInitialized' };
 const ANONYMOUS = { stem: 'audit-anon', file: /^audit-anon\.([0-9]{16})\.jsonl$/, flag: 'auditAnonymousInitialized' };
+const AUTHENTICATED = { stem: 'audit-denied', flag: 'auditDeniedInitialized' };
 const ZERO = { sequence: 0, hash: '0'.repeat(64) };
 const DAY = 24 * 60 * 60 * 1000;
 const MINUTE = 60_000;
 const ANONYMOUS_BYTES = 1024 * 1024;
-const QUEUE_LIMIT = 256;
 const ANONYMOUS_GROUP_LIMIT = 96;
 const BUCKET_DETAIL_LIMIT = 6;
+const DENIAL_ACCOUNT_LIMIT = 128;
+const DENIAL_GROUP_LIMIT = 4;
+const DENIAL_HISTORY_BYTES = 8 * 1024;
+const DENIAL_CHECKPOINT_BYTES = 4 * 1024 * 1024;
 const INDEX_BYTES = 64;
 const OPEN_STORES = new WeakSet();
 const TYPES = [
@@ -57,7 +61,8 @@ function sameAnchor(left, right) {
 
 function withAuditKeys(config, run) {
   const masterKey = readMasterKey(config);
-  const keys = [MAIN, ANONYMOUS].map(({ stem }) => createHmac('sha256', masterKey).update(`amt-console/${stem}/v1`).digest());
+  const keys = [MAIN, ANONYMOUS, AUTHENTICATED].map(({ stem }) =>
+    createHmac('sha256', masterKey).update(`amt-console/${stem}/v1`).digest());
   try {
     return run(keys, masterKey);
   } catch (error) {
@@ -170,6 +175,46 @@ function inspect(directory, spec, initialized, key, buildIndex = false) {
   return { checkpoint, base, observed, segments, stale, unfinished, pending: [...pending.values()] };
 }
 
+function readDenialCheckpoint(directory, initialized, key) {
+  const path = checkpointPath(directory, AUTHENTICATED);
+  const bytes = readPrivateFile(path, { optional: true });
+  if (!bytes) {
+    if (initialized) throw new Error('已认证拒绝记录检查点缺失');
+    return null;
+  }
+  try {
+    if (bytes.length > DENIAL_CHECKPOINT_BYTES) throw new Error();
+    const { mac, ...body } = JSON.parse(bytes.toString('utf8'));
+    if (body.version !== 1 || !Number.isSafeInteger(body.minute) || !Array.isArray(body.accounts) ||
+        body.accounts.length > DENIAL_ACCOUNT_LIMIT || !matchesSignature(mac, signature(key, 'checkpoint', body)) ||
+        !bytes.equals(Buffer.from(`${JSON.stringify({ ...body, mac })}\n`))) throw new Error();
+    const subjects = new Set();
+    for (const { subject, base, history, pending } of body.accounts) {
+      if (typeof subject !== 'string' || !subject || subjects.has(subject) || !anchor(base) ||
+          !Array.isArray(history) || !Array.isArray(pending) || pending.length > DENIAL_GROUP_LIMIT + DENIAL_TYPES.size) {
+        throw new Error();
+      }
+      subjects.add(subject);
+      let previous = base;
+      let size = 0;
+      for (const row of history) {
+        const value = Buffer.from(JSON.stringify(row));
+        readRow(value, previous.sequence + 1, key, AUTHENTICATED.stem, previous.sequence + 1, previous.hash);
+        if (denialSubject(row) !== subject || !DENIAL_TYPES.has(row.type)) throw new Error();
+        previous = row;
+        size += value.length + 1;
+      }
+      if (size > DENIAL_HISTORY_BYTES || new Map(pending).size !== pending.length ||
+          pending.some(([group, row]) => typeof group !== 'string' || denialSubject(row) !== subject ||
+            !DENIAL_TYPES.has(row.type) || Math.floor(Date.parse(row.time) / MINUTE) !== body.minute ||
+            !Number.isSafeInteger(row.details?.count) || row.details.count < 1)) throw new Error();
+    }
+    return body;
+  } catch {
+    throw new Error('已认证拒绝记录检查点校验失败');
+  }
+}
+
 export function verifyAudit(config) {
   return withAuditKeys(config, (keys, masterKey) => {
     try {
@@ -184,6 +229,9 @@ export function verifyAudit(config) {
         result.anonymousRecords = anonymous.observed.sequence - anonymous.base.sequence + anonymous.pending.length;
         result.anonymousLastSequence = anonymous.observed.sequence;
       }
+      const denied = readDenialCheckpoint(config.dataDir, state?.[AUTHENTICATED.flag] === true, keys[2]);
+      if (denied) result.denialRecords = denied.accounts.reduce((total, { history, pending }) =>
+        total + history.length + pending.length, 0);
       return result;
     } finally {
       for (const key of keys) key.fill(0);
@@ -531,6 +579,132 @@ function sourceAddress(value) {
   return new URL('http://[' + address + ']').hostname.slice(1, -1);
 }
 
+function denialSubject({ uid, user }) {
+  const id = text(uid, 128);
+  const username = text(user, 32);
+  return id ? `id:${id}` : username ? `name:${username}` : null;
+}
+
+function openAuthenticatedDenials(directory, store, key, retention, packRow) {
+  const { flag } = AUTHENTICATED;
+  let initialized = store.state[flag] === true;
+  const saved = readDenialCheckpoint(directory, initialized, key);
+  let minute = saved?.minute ?? -Infinity;
+  let lastSaved = minute;
+  let dirty = false;
+  const accounts = new Map(saved?.accounts.map(({ subject, base, history, pending }) => [
+    subject, { base, history, pending: new Map(pending) },
+  ]));
+
+  function advance(now) {
+    const next = Math.floor(now / MINUTE);
+    if (next <= minute) return;
+    minute = next;
+    for (const [subject, account] of accounts) {
+      const { pending, history } = account;
+      if (pending.size) {
+        let previous = history.at(-1) ?? account.base;
+        for (const draft of pending.values()) {
+          const { row } = packRow(draft, previous, { key, byteLimit: DENIAL_HISTORY_BYTES });
+          history.push(row);
+          previous = row;
+        }
+        pending.clear();
+        dirty = true;
+      }
+      const sizes = history.map(row => Buffer.byteLength(JSON.stringify(row)) + 1);
+      let space = sizes.reduce((sum, bytes) => sum + bytes, 0);
+      let remove = 0;
+      while (remove < history.length &&
+        (space > DENIAL_HISTORY_BYTES || Date.parse(history[remove].time) < now - retention)) {
+        space -= sizes[remove++];
+      }
+      if (remove) {
+        const { sequence, hash } = history[remove - 1];
+        account.base = { sequence, hash };
+        history.splice(0, remove);
+        dirty = true;
+      }
+      if (!history.length) accounts.delete(subject);
+    }
+  }
+
+  function register(subject) {
+    const known = accounts.get(subject);
+    if (known) {
+      accounts.delete(subject);
+      accounts.set(subject, known);
+      return known;
+    }
+    // 只有新主体会与最久未记录的主体竞争空间，同一账号的来源再多也只用自己的配额。
+    if (accounts.size >= DENIAL_ACCOUNT_LIMIT) accounts.delete(accounts.keys().next().value);
+    const account = { base: ZERO, history: [], pending: new Map() };
+    accounts.set(subject, account);
+    return account;
+  }
+
+  function remember(event, subject) {
+    const now = Date.now();
+    advance(now);
+    const time = Math.max(now, minute * MINUTE);
+    const { pending } = register(subject);
+    const category = denialCategory(event);
+    const route = routeName(event.details?.route);
+    const ip = sourceAddress(event.ip);
+    const deviceId = text(event.deviceId, 128);
+    const phase = text(event.details?.phase, 32).match(/^[a-z.]{1,32}$/)?.[0] ?? '';
+    const kind = text(event.details?.kind, 16).match(/^[a-z]{1,16}$/)?.[0] ?? '';
+    const summary = text(event.summary, 64) || ANONYMOUS_SUMMARY[event.type];
+    const group = JSON.stringify([category, route, ip, deviceId, phase, kind, summary]);
+    const overflow = pending.size >= DENIAL_GROUP_LIMIT && !pending.has(group);
+    const bucket = overflow ? event.type : group;
+    let row = pending.get(bucket);
+    if (row) {
+      const count = Math.min(row.details.count + 1, Number.MAX_SAFE_INTEGER);
+      row = { ...row, time: new Date(Math.max(time, Date.parse(row.time))).toISOString(), details: { ...row.details, count } };
+    } else {
+      const details = overflow ? { route: 'HTTP 未匹配入口', overflow: true } : {
+        route, ...(event.type === 'denied' ? { error: category === 'denied' ? 'other' : category } : {}),
+        ...(phase ? { phase } : {}), ...(kind ? { kind } : {}),
+      };
+      row = makeDraft({
+        type: event.type, uid: event.uid, user: text(event.user, 32), ip: overflow ? '' : ip,
+        deviceId: overflow ? null : deviceId, deviceName: overflow ? null : text(event.deviceName, 80),
+        summary: overflow ? ANONYMOUS_SUMMARY[event.type] : summary, ok: false, details: { ...details, count: 1 },
+      }, time);
+    }
+    pending.set(bucket, row);
+    dirty = true;
+    return publicRecord(row);
+  }
+
+  return {
+    remember,
+    rows() {
+      return [...accounts.values()].flatMap(({ history, pending }) => [...history, ...pending.values()]);
+    },
+    flush(now, closing = false) {
+      advance(now);
+      if (!dirty || (!closing && minute === lastSaved)) return;
+      const body = {
+        version: 1, minute, accounts: [...accounts].map(([subject, { base, history, pending }]) => ({
+          subject, base, history, pending: [...pending],
+        })),
+      };
+      const mac = signature(key, 'checkpoint', body);
+      const value = `${JSON.stringify({ ...body, mac })}\n`;
+      if (Buffer.byteLength(value) > DENIAL_CHECKPOINT_BYTES) throw new Error('已认证拒绝记录检查点超过限额');
+      writePrivateFile(checkpointPath(directory, AUTHENTICATED), value);
+      if (!initialized) {
+        store.update(draft => { draft[flag] = true; });
+        initialized = true;
+      }
+      lastSaved = minute;
+      dirty = false;
+    },
+  };
+}
+
 function bucketKey(category, ip, overflow = false) {
   return category + '\0' + (overflow ? 'overflow' : ip);
 }
@@ -574,8 +748,7 @@ export function openAudit(config, store) {
     const [main, anonymousChain] = chains;
     const windows = new Map();
     let latestMinute = -Infinity;
-    let denials = [];
-    let excessDenials = 0;
+    const authenticatedDenials = openAuthenticatedDenials(directory, store, keys[2], retention, packRow);
     let failed = false;
     let closed = false;
     let exporting;
@@ -668,7 +841,8 @@ export function openAudit(config, store) {
       let row = { ...body, hash };
       let value = Buffer.from(JSON.stringify(row) + '\n');
       if (value.length > Math.min(chain.byteLimit, 16 * 1024)) {
-        body.details = { truncated: true };
+        const { operationId, phase, outcome, object, method, action, status } = body.details;
+        body.details = { truncated: true, operationId, phase, outcome, object, method, action, status };
         hash = signature(chain.key, 'record', body);
         row = { ...body, hash };
         value = Buffer.from(JSON.stringify(row) + '\n');
@@ -780,16 +954,9 @@ export function openAudit(config, store) {
     function rememberDenial(event) {
       assertWritable();
       if (!DENIAL_TYPES.has(event.type)) throw new TypeError('拒绝审计事件类型无效');
-      if (!event.uid && !event.user) return rememberAnonymous(event);
-      if (denials.length >= QUEUE_LIMIT) {
-        excessDenials++;
-        return;
-      }
-      const row = makeDraft(event, Date.now());
-      row.ok = false;
-      row.details.route = routeName(event.details?.route);
-      if (event.type === 'denied') row.details.error = DENIAL_CODES.has(event.details?.error) ? event.details.error : 'other';
-      denials.push(row);
+      const subject = denialSubject(event);
+      if (!subject) return rememberAnonymous(event);
+      return authenticatedDenials.remember(event, subject);
     }
 
     function currentBuckets() {
@@ -804,13 +971,6 @@ export function openAudit(config, store) {
         ready.push(...[...groups.values()].map(bucketDetails));
         windows.delete(minute);
       }
-      if (excessDenials) denials.push(makeDraft({
-        type: 'denied', summary: '拒绝事件过多，超出队列的事件按数量记录。', ok: false,
-        details: { route: 'HTTP 未匹配入口', count: excessDenials },
-      }, now));
-      appendRecords(main, denials);
-      denials = [];
-      excessDenials = 0;
       appendRecords(anonymousChain, ready);
     }
 
@@ -829,8 +989,10 @@ export function openAudit(config, store) {
     const timer = setInterval(() => {
       if (closed || failed) return;
       try {
-        persistQueues(Date.now());
-        for (const chain of chains) prune(chain, Date.now());
+        const now = Date.now();
+        persistQueues(now);
+        authenticatedDenials.flush(now);
+        for (const chain of chains) prune(chain, now);
       } catch (error) {
         fail(error);
       }
@@ -848,7 +1010,7 @@ export function openAudit(config, store) {
     }
 
     function rowsInMemory(filters) {
-      return pendingEntries([...denials, ...currentBuckets()], filters);
+      return pendingEntries([...authenticatedDenials.rows(), ...currentBuckets()], filters);
     }
 
     function fetchRow(item, data) {
@@ -938,7 +1100,7 @@ export function openAudit(config, store) {
       assertWritable,
       record(event) {
         assertWritable();
-        if (DENIAL_TYPES.has(event.type) && !event.uid && !event.user) return rememberAnonymous(event);
+        if (DENIAL_TYPES.has(event.type)) return rememberDenial(event);
         const row = makeDraft(event, Date.now());
         try {
           appendRecords(main, [row]);
@@ -979,7 +1141,9 @@ export function openAudit(config, store) {
         let failure;
         try {
           if (!failed) {
-            persistQueues(Date.now());
+            const now = Date.now();
+            persistQueues(now);
+            authenticatedDenials.flush(now, true);
             const pending = currentBuckets();
             if (pending.length || anonymousChain.pending.length) {
               ensureChain(anonymousChain);

@@ -336,7 +336,7 @@ async function waitForIdle(client) {
 }
 
 test('验收 13 · 四种流通过真实入口，记录连接并允许管理员踢人', { timeout }, async t => {
-  const { device, admin } = await demoFixture(t);
+  const { device, admin, account } = await demoFixture(t);
   const operator = await addUser(admin, 'operator');
   const desktop = await connect(t, admin, device, 'desktop');
   const terminal = await connect(t, operator, device, 'terminal');
@@ -368,7 +368,9 @@ test('验收 13 · 四种流通过真实入口，记录连接并允许管理员�
   assert.ok(ends.every(entry => entry.details.durationMs >= 0 && entry.details.bytesIn > 0 && entry.details.bytesOut > 0));
   assert.ok(ends.some(entry => entry.details.reason === 'kicked' && entry.user === own[0].user));
   const blocked = audit.items.filter(entry => entry.type === 'denied' && entry.details.error === 'destructive_operation');
-  assert.equal(blocked.length, 3);
+  assert.equal(blocked.reduce((total, entry) => total + entry.details.count, 0), 3);
+  assert.ok(blocked.every(entry => entry.user === account.username && entry.deviceId === device.id && !entry.ok &&
+    entry.details.route === 'WS /api/stream' && entry.details.kind === 'advanced'));
 });
 
 const minute = 60_000;

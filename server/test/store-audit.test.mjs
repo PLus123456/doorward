@@ -13,6 +13,7 @@ import { pipeline } from 'node:stream/promises';
 import test from 'node:test';
 import { openAudit, verifyAudit } from '../audit.mjs';
 import { initKey, openStore, withStoreLock } from '../store.mjs';
+import { backupData, restoreData } from '../../tools/ops/archive.mjs';
 
 const day = 24 * 60 * 60 * 1000;
 const filePattern = /^audit\.[0-9]{16}\.jsonl$/;
@@ -250,7 +251,7 @@ test('匿名失败在同一窗口按来源和类别合并，重开后归属及�
   assert.throws(() => verifyAudit(config), /audit-anon\..*第 1 行/);
 });
 
-test('匿名桶和磁盘轮转有独立上限，关闭认证拒绝队列后可校验', (t) => {
+test('匿名桶和磁盘轮转有独立上限，关闭后两个拒绝分区均可校验', (t) => {
   let now = Date.parse('2026-01-01T10:00:00.000Z');
   t.mock.method(Date, 'now', () => now);
   const { config, store, audit: initial } = startFixture(t, { auditMaxBytes: 8192 });
@@ -258,10 +259,12 @@ test('匿名桶和磁盘轮转有独立上限，关闭认证拒绝队列后可�
   for (let i = 0; i < 8; i++) initial.denial({ type: 'denied', uid: 'principal', user: 'alex',
     ip: '192.0.2.1', details: { route: 'POST /api/devices/:id/power', error: 'forbidden' } });
   assert.deepEqual(verifyAudit(config), { records: 1, lastSequence: 1 });
-  assert.equal(initial.query(new URLSearchParams(), { id: 'principal', username: 'alex' }).total, 9);
+  const { items, total } = initial.query(new URLSearchParams(), { id: 'principal', username: 'alex' });
+  assert.equal(total, 2);
+  assert.equal(items.find(row => row.type === 'denied').details.count, 8);
   assert.equal(initial.query(new URLSearchParams(), { id: 'impostor', username: 'alex' }).total, 0);
   initial.close();
-  assert.deepEqual(verifyAudit(config), { records: 9, lastSequence: 9 });
+  assert.deepEqual(verifyAudit(config), { records: 1, lastSequence: 1, denialRecords: 1 });
 
   const scoped = new URLSearchParams('type=advanced.op');
   for (let minute = 0; minute < 18; minute++) {
@@ -281,9 +284,136 @@ test('匿名桶和磁盘轮转有独立上限，关闭认证拒绝队列后可�
     .reduce((sum, name) => sum + lstatSync(join(config.dataDir, name)).size, 0);
   assert.ok(diskBytes <= 1024 * 1024);
   const verified = verifyAudit(config);
-  assert.equal(verified.records, 9);
+  assert.equal(verified.records, 1);
+  assert.equal(verified.denialRecords, 1);
   assert.equal(verified.anonymousLastSequence, 18 * 97);
   assert.ok(verified.anonymousRecords < verified.anonymousLastSequence);
+});
+
+test('已认证拒绝按账号、来源和类别合并，溢出及轮转不影响其他账号', async (t) => {
+  let now = Date.parse('2026-01-01T10:00:00.000Z');
+  t.mock.method(Date, 'now', () => now);
+  const { config, store, audit: initial } = startFixture(t, { auditMaxBytes: 4096 });
+  let audit = initial;
+  const primary = record(audit, { type: 'power', uid: 'uid-alex' });
+  const alex = { id: 'uid-alex', username: 'alex' };
+  const sam = { id: 'uid-sam', username: 'sam' };
+  const filters = new URLSearchParams('type=denied');
+  const event = (actor, ip, error = 'forbidden') => ({
+    type: 'denied', uid: actor.id, user: actor.username, ip, deviceId: 'console-1',
+    summary: '电源操作被拒绝',
+    details: { route: 'POST /api/devices/:id/power', error, token: 'must-not-appear' },
+  });
+  const hit = (...args) => audit.denial(event(...args));
+  const own = scope => audit.query(filters, scope).items;
+  try {
+    const first = hit(alex, '192.0.2.7');
+    now += 10_000;
+    audit.record(event(alex, '192.0.2.7'));
+    hit(alex, '192.0.2.7', 'reauth_required');
+    hit(alex, '192.0.2.8');
+    hit(alex, '192.0.2.9');
+    hit(alex, '192.0.2.10');
+    hit(alex, '192.0.2.11');
+    const other = hit(sam, '192.0.2.7');
+
+    assert.equal(own(alex).find(row => row.id === first.id).details.count, 2);
+    assert.deepEqual(own(alex).filter(row => row.details.overflow).map(row => [row.user, row.ip, row.details.count]),
+      [['alex', '', 2]]);
+    assert.deepEqual(own(sam).map(row => row.id), [other.id]);
+    assert.deepEqual(own({ ...sam, id: 'another-account' }), []);
+    const scoped = new URLSearchParams({ type: 'denied', user: 'sam', deviceId: 'console-1' });
+    assert.deepEqual(audit.query(scoped, null).items.map(row => row.id), [other.id]);
+    const csv = await readCsv(audit.csv(scoped));
+    assert.ok(csv.includes(other.id));
+    assert.ok(!csv.includes(first.id) && !csv.includes(sam.id));
+    assert.ok(!(await readCsv(audit.csv(filters))).includes('must-not-appear'));
+    const updated = audit.query(new URLSearchParams({ since: new Date(now).toISOString() }), alex)
+      .items.find(row => row.id === first.id);
+    assert.equal(updated.time, new Date(now).toISOString());
+    assert.equal(updated.summary, '电源操作被拒绝');
+
+    audit.close();
+    assert.deepEqual(verifyAudit(config), { records: 1, lastSequence: 1, denialRecords: 6 });
+    audit = openAudit(config, store);
+    assert.equal(hit(alex, '192.0.2.7').id, first.id);
+    assert.equal(own(alex).find(row => row.id === first.id).details.count, 3);
+
+    // 分别经历正常时间窗口中的记录，不通过 HTTP 或 WebSocket 制造流量。
+    for (let index = 0; index < 25; index++) {
+      now += 60_000;
+      hit(alex, '192.0.2.7');
+    }
+    audit.close();
+    audit = openAudit(config, store);
+    assert.ok(!own(alex).some(row => row.id === first.id));
+    assert.deepEqual(own(sam).map(row => row.id), [other.id]);
+    assert.deepEqual(audit.query(new URLSearchParams('type=power'), null).items, [primary]);
+  } finally {
+    audit.close();
+  }
+  const checkpoint = join(config.dataDir, 'audit-denied-checkpoint.json');
+  assert.ok(lstatSync(checkpoint).size <= 4 * 1024 * 1024);
+  const bytes = readFileSync(checkpoint, 'utf8');
+  writeFileSync(checkpoint, bytes.replace('192.0.2.7', '192.0.2.17'));
+  assert.throws(() => verifyAudit(config), /已认证拒绝记录检查点校验失败/);
+  assert.throws(() => openAudit(config, store), /已认证拒绝记录检查点校验失败/);
+  unlinkSync(checkpoint);
+  assert.throws(() => verifyAudit(config), /已认证拒绝记录检查点缺失/);
+});
+
+test('加密备份恢复保留拒绝分区，也能读取没有该分区的 v1 备份', async (t) => {
+  let now = Date.parse('2026-01-01T10:00:00.000Z');
+  t.mock.method(Date, 'now', () => now);
+  const config = fixture(t);
+  initKey(config);
+  const dir = join(config.dataDir, '..');
+  const legacy = join(dir, 'legacy.bak');
+  const current = join(dir, 'current.bak');
+  const failure = {
+    type: 'login.fail', uid: 'uid-alex', user: 'alex', ip: '192.0.2.1',
+    details: { route: 'POST /api/account/reauth', phase: 'account.reauth' },
+  };
+  const locked = { ...failure, type: 'login.locked', summary: '连续认证失败，已锁定' };
+  for (const [name, path, hasDenial] of [['legacy', legacy, false], ['current', current, true]]) {
+    const store = openStore(config);
+    const audit = openAudit(config, store);
+    try {
+      if (!hasDenial) {
+        record(audit);
+        audit.anonymous({ type: 'denied', ip: '192.0.2.2', details: { route: 'GET /api/devices', error: 'unauthenticated' } });
+      } else {
+        audit.denial(failure);
+        now += 60_000;
+        audit.denial(locked);
+      }
+    } finally {
+      try { audit.close(); } finally { store.close(); }
+    }
+    await backupData(config.dataDir, path, config.keyFile);
+    const restored = { ...config, dataDir: join(dir, `restored-${name}`) };
+    await restoreData(path, restored.dataDir, restored.keyFile);
+    const checked = verifyAudit(restored);
+    assert.equal(checked.records, 1);
+    assert.equal(checked.anonymousRecords, 1);
+    assert.equal(checked.denialRecords, hasDenial ? 2 : undefined);
+    const restoredStore = openStore(restored);
+    const restoredAudit = openAudit(restored, restoredStore);
+    try {
+      const { items } = restoredAudit.query(new URLSearchParams('type=login.fail'), { id: 'uid-alex', username: 'alex' });
+      assert.equal(items.length, hasDenial ? 1 : 0);
+      if (hasDenial) {
+        assert.deepEqual(items[0].details, { route: 'POST /api/account/reauth', phase: 'account.reauth', count: 1 });
+        const [pending] = restoredAudit.query(new URLSearchParams('type=login.locked'), null).items;
+        assert.equal(pending.summary, locked.summary);
+        const merged = restoredAudit.denial(locked);
+        assert.equal(merged.id, pending.id);
+        assert.equal(merged.details.count, 2);
+      }
+    } finally {
+      try { restoredAudit.close(); } finally { restoredStore.close(); }
+    }
+  }
 });
 
 test('查询从元数据算总数，仅按分页读取并校验需要的磁盘记录', (t) => {
@@ -417,6 +547,24 @@ test('轮转维持总大小上限和验证连续性，重启清除超过保留�
   assert.deepEqual(verifyAudit(config), { records: 0, lastSequence: 36 });
   record(reopened);
   assert.deepEqual(verifyAudit(config), { records: 1, lastSequence: 37 });
+});
+
+test('最小审计容量下截短详情仍保留可关联的意图和结果', t => {
+  const { config, audit } = startFixture(t, { auditMaxBytes: 4096 });
+  const long = '审计详情'.repeat(128);
+  const details = {
+    operationId: '10000000-0000-4000-8000-000000000000', object: 'AMT_GeneralSettings', method: 'Put',
+    changes: Array.from({ length: 5 }, () => ({ before: long, after: long })),
+  };
+  audit.record({ type: 'advanced.op', summary: '修改设置（等待结果）', details: { ...details, phase: 'requested' } });
+  audit.record({ type: 'advanced.op', summary: '修改设置', details: { ...details, phase: 'result', outcome: 'unknown', status: 504 }, ok: false });
+  const { changes, ...prefix } = details;
+  const { items } = audit.query(new URLSearchParams('type=advanced.op'), null);
+  assert.deepEqual(items.map(row => row.details), [
+    { ...prefix, phase: 'result', outcome: 'unknown', status: 504, truncated: true },
+    { ...prefix, phase: 'requested', truncated: true },
+  ]);
+  assert.equal(verifyAudit(config).records, 2);
 });
 
 test('恢复未完成追加并发现截短、篡改及全量删除，命令返回正确退出码', (t) => {

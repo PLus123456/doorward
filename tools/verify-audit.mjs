@@ -42,6 +42,9 @@ function main() {
   if (result.anonymousRecords !== undefined) {
     process.stdout.write(`匿名审计校验通过，保留 ${result.anonymousRecords} 条聚合记录，最新链序号 ${result.anonymousLastSequence}。\n`);
   }
+  if (result.denialRecords !== undefined) {
+    process.stdout.write(`已认证拒绝记录校验通过，保留 ${result.denialRecords} 条聚合记录。\n`);
+  }
 }
 
 try {
