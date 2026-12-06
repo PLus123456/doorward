@@ -68,6 +68,7 @@ script_functionTableX3 = [
 ];
 
 // Setup the script state
+// amt-console：脚本变量只访问自有数据属性，限制插值工作量。
 function script_setup(binary, startvars) {
     var obj = { startvars:startvars };
     if (binary.length < 6) { console.error('Invalid script length'); return null; } // Script must have at least 6 byte header
@@ -77,11 +78,30 @@ function script_setup(binary, startvars) {
     // obj.onStep;
     // obj.onConsole;
 
+    function variablePartAllowed(part) {
+        return (typeof part === 'string' || typeof part === 'number') &&
+            part !== '__proto__' && part !== 'prototype' && part !== 'constructor';
+    }
+
+    function variablePathAllowed(path) {
+        return Array.isArray(path) && path.length > 0 && path.every(variablePartAllowed);
+    }
+
+    function ownData(value, key) {
+        if (value == null) return undefined;
+        var property = Object.getOwnPropertyDescriptor(value, key);
+        return property && Object.hasOwn(property, 'value') ? property : undefined;
+    }
+
     // Reset the script to the start
     obj.reset = function (stepspeed) {
         obj.stop();
         obj.ip = 0;
-        obj.variables = startvars;
+        obj.variables = Object.create(null);
+        for (var key of Object.keys(startvars ?? {})) {
+            var property = ownData(startvars, key);
+            if (property && variablePartAllowed(key)) obj.variables[key] = property.value;
+        }
         obj.state = 1;
     }
 
@@ -100,10 +120,59 @@ function script_setup(binary, startvars) {
     }
 
     // function used to load and store variable values
-    obj.getVar = function (name) { if (name == undefined) return undefined; return obj.getVarEx(name.split('.'), obj.variables); }
-    obj.getVarEx = function (name, val) { try { if (name == undefined) return undefined; if (name.length == 0) return val; return obj.getVarEx(name.slice(1), val[name[0]]); } catch (e) { return null; } }
-    obj.setVar = function (name, val) { obj.setVarEx(name.split('.'), obj.variables, val); }
-    obj.setVarEx = function (name, vars, val) { if (name.length == 1) { vars[name[0]] = val; } else { obj.setVarEx(name.slice(1), vars[name[0]], val); } }
+    obj.getVar = function (name) {
+        if (typeof name === 'string') return obj.getVarEx(name.split('.'), obj.variables);
+    }
+    obj.getVarEx = function (path, value) {
+        if (!variablePathAllowed(path)) return undefined;
+        for (var key of path) {
+            var property = ownData(value, key);
+            if (!property) return undefined;
+            value = property.value;
+        }
+        return value;
+    }
+    obj.setVar = function (name, value) {
+        return typeof name === 'string' && obj.setVarEx(name.split('.'), obj.variables, value);
+    }
+    obj.setVarEx = function (path, target, value) {
+        if (!variablePathAllowed(path)) return false;
+        for (var index = 0; index < path.length - 1; index++) {
+            target = ownData(target, path[index])?.value;
+        }
+        if (target == null || typeof target !== 'object') return false;
+        var key = path[path.length - 1];
+        var property = Object.getOwnPropertyDescriptor(target, key);
+        if (property && !Object.hasOwn(property, 'value')) return false;
+        try {
+            // 定义自有属性，避免赋值触发继承来的 setter。
+            return Reflect.defineProperty(target, key, property ? { value: value } : {
+                value: value, configurable: true, enumerable: true, writable: true
+            });
+        } catch {
+            return false;
+        }
+    }
+
+    function interpolate(argument) {
+        const maxPasses = 32;
+        const maxLength = 1024 * 1024;
+        // 每轮处理最内层占位符，保留按变量选取数组下标和嵌套路径的语法。
+        for (var pass = 0; pass < maxPasses; pass++) {
+            var length = argument.length;
+            var expanded = argument.replace(/\{([^{}]+)\}/g, function (marker, path) {
+                var value = obj.getVar(path);
+                if (value === undefined) return marker;
+                var replacement = String(value);
+                length += replacement.length - marker.length;
+                if (length > maxLength) throw new Error('脚本变量插值超出长度上限。');
+                return replacement;
+            });
+            if (expanded === argument || !expanded.includes('{')) return expanded;
+            argument = expanded;
+        }
+        throw new Error('脚本变量插值超出展开上限。');
+    }
 
     // Run the script one step forward
     obj.step = function () {
@@ -113,39 +182,35 @@ function script_setup(binary, startvars) {
             var cmdlen = ReadShort(obj.script, obj.ip + 2);
             var argcount = ReadShort(obj.script, obj.ip + 4);
             var argptr = obj.ip + 6;
-            var args = [];
-
-            // Clear all temp variables (This is optional)
-            for (var i in obj.variables) { if (i.startsWith('__')) { delete obj.variables[i]; } }
-
-            // Loop on each argument, moving forward by the argument length each time
-            for (var i = 0; i < argcount; i++) {
-                var arglen = ReadShort(obj.script, argptr);
-                var argval = obj.script.substring(argptr + 2, argptr + 2 + arglen);
-                var argtyp = argval.charCodeAt(0);
-                argval = argval.substring(1);
-                if (argtyp < 2) {
-                    // Get the value and replace all {var} with variable values
-                    while (argval.split('{').length > 1) { var t = argval.split('{').pop().split('}').shift(); argval = argval.replace('{' + t + '}', obj.getVar(t)); }
-                    if (argtyp == 1) { obj.variables['__' + i] = decodeURI(argval); argval = '__' + i; } // If argtyp is 1, this is a literal. Store in temp variable.
-                    args.push(argval);
-                }
-                if (argtyp == 2 || argtyp == 3) {
-                    obj.variables['__' + i] = ReadSInt(argval, 0);
-                    args.push('__' + i);
-                }
-                argptr += (2 + arglen);
-            }
-
-            // Move instruction pointer forward by command size
+            // 参数解析失败也要结束本条指令，由脚本读取 _exception。
             obj.ip += cmdlen;
 
-            // Get all variable values
-            var argsval = [];
-            for (var i = 0; i < 10; i++) { argsval.push(obj.getVar(args[i])); }
-            var storeInArg0;
-
             try {
+                var args = [];
+                for (var key of Object.keys(obj.variables)) {
+                    if (key.startsWith('__')) delete obj.variables[key];
+                }
+                for (var i = 0; i < argcount; i++) {
+                    var arglen = ReadShort(obj.script, argptr);
+                    var argval = obj.script.substring(argptr + 2, argptr + 2 + arglen);
+                    var argtyp = argval.charCodeAt(0);
+                    argval = argval.substring(1);
+                    if (argtyp < 2) {
+                        if (argval.includes('{')) argval = interpolate(argval);
+                        if (argtyp === 1) {
+                            obj.variables['__' + i] = decodeURI(argval);
+                            argval = '__' + i;
+                        }
+                        args.push(argval);
+                    } else if (argtyp === 2 || argtyp === 3) {
+                        obj.variables['__' + i] = ReadSInt(argval, 0);
+                        args.push('__' + i);
+                    }
+                    argptr += 2 + arglen;
+                }
+                var argsval = [];
+                for (var i = 0; i < 10; i++) { argsval.push(obj.getVar(args[i])); }
+                var storeInArg0;
                 if (cmdid < 10000) {
                     // Lets run the actual command
                     switch (cmdid) {
@@ -166,7 +231,11 @@ function script_setup(binary, startvars) {
                             }
                             break;
                         case 2: // set(variable, value)
-                            if (args[1] == undefined) delete obj.variables[args[0]]; else obj.setVar(args[0], argsval[1]);
+                            if (args[1] == undefined) {
+                                if (typeof args[0] === 'string' && variablePathAllowed(args[0].split('.'))) delete obj.variables[args[0]];
+                            } else if (!obj.setVar(args[0], argsval[1])) {
+                                throw new Error('脚本变量不是可写的数据属性。');
+                            }
                             break;
                         case 3: // print(message)
                             if (obj.onConsole) { obj.onConsole(obj.toString(argsval[0]), obj); } else { console.log(obj.toString(argsval[0])); }
@@ -178,7 +247,11 @@ function script_setup(binary, startvars) {
                             setDialogMode(11, argsval[0], argsval[2], obj.xxStepDialogOk, argsval[1], obj);
                             break;
                         case 5: // getitem(a, b, c)
-                            for (var i in argsval[1]) { if (argsval[1][i][argsval[2]] == argsval[3]) { storeInArg0 = i; } };
+                            if (argsval[1] == null || !variablePartAllowed(argsval[2])) break;
+                            for (var key of Object.keys(argsval[1])) {
+                                var property = ownData(ownData(argsval[1], key)?.value, argsval[2]);
+                                if (property && property.value == argsval[3]) storeInArg0 = key;
+                            }
                             break;
                         case 6: // substr(variable_dest, variable_src, index, len)
                             storeInArg0 = argsval[1].substr(argsval[2], argsval[3]);
@@ -270,7 +343,9 @@ function script_setup(binary, startvars) {
                     }
                 }
 
-                if (storeInArg0 != undefined) obj.setVar(args[0], storeInArg0);
+                if (storeInArg0 != undefined && !obj.setVar(args[0], storeInArg0)) {
+                    throw new Error('脚本变量不是可写的数据属性。');
+                }
             } catch (e) {
                 if (typeof e == 'object') { e = e.message; }
                 obj.setVar('_exception', e);
