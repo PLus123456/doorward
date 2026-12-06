@@ -181,7 +181,7 @@ function prepareStorage(script) {
   return script;
 }
 
-const eventTypes = 'click|dblclick|change|keyup|keypress|keydown|dragstart|dragend|dragenter|dragleave|dragover|drop';
+const eventTypes = 'click|dblclick|change|input|keyup|keypress|keydown|dragstart|dragend|dragenter|dragleave|dragover|drop';
 
 function externalizeEvents(html, script) {
   const handlers = [];
@@ -221,6 +221,17 @@ export function compileLegacy(source, hasTheme = false) {
 
 export function compileLegacyScriptRunner(source) {
   let script = selectFeatures(source, new Set(features), { requireAll: false });
+  // 已移除的运行器不能被定时器、对话框或请求回调再次激活。
+  for (const method of ['start', 'reset', 'step', 'xxStepDialogOk', 'xxWsmanReturn', 'xxSignWithDummyCaReturn']) {
+    const declaration = new RegExp(`^    obj\\.${method} = function \\([^\\n]*\\) \\{$`, 'm');
+    script = replaceRequired(script, declaration, `${script.match(declaration)?.[0]}\n        if (obj.disposed) return;`);
+  }
+  script = replaceRequired(script, 'if (keywords.length == 0) continue; // Skip blank lines',
+    `if (!keywords) {
+            if (scriptline.trim() === '') continue; // Skip whitespace-only lines.
+            if (onmsg) onmsg("Unable to compile line " + (Number(i) + 1) + ".");
+            return '';
+        }`);
   script = replaceRequired(script, /^\s*console\.log\(argsval\[1\], argsval\[2\], argsval\[1\]\.charCodeAt\(argsval\[2\]\)\);\n/m, '');
   script = replaceRequired(script, ' } else { console.log(obj.toString(argsval[0])); }', ' }');
   script = replaceRequired(script, 'setDialogMode(11, argsval[0], argsval[2], obj.xxStepDialogOk, argsval[1], obj);',

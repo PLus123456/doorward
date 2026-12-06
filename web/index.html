@@ -1210,7 +1210,7 @@
                     </div>
                     <div id="scripteditor">
                         <h2>Script</h2>
-                        <textarea id="scriptarea" style="width:100%;height:176px;resize:vertical;margin:0;padding:0;font-family:Arial,Helvetica,sans-serif" spellcheck=false></textarea>
+                        <textarea id="scriptarea" style="width:100%;height:176px;resize:vertical;margin:0;padding:0;font-family:Arial,Helvetica,sans-serif" spellcheck=false oninput="script_editorSourceChanged()"></textarea>
                         <div style="display:none">
                             <br /><h2>Compiled Script</h2>
                             <textarea id="compiledarea" style="width:100%;height:16px;resize:vertical;margin:0;padding:0" spellcheck=false></textarea>
@@ -1866,7 +1866,7 @@
         var webcompilerfeatures = [/*###WEBCOMPILERFEATURES###*/];
         var StatusStrs = ["Disconnected", "Connecting...", "Setup...", "Connected"];
 // ###BEGIN###{Scripting}
-        var scriptstate;
+        var scriptstate = null;
 // ###END###{Scripting}
 // ###BEGIN###{USBSetup}
         var setupbin;
@@ -3402,7 +3402,7 @@
             script_Stop();
             // ###END###{Scripting}
             // ###BEGIN###{Scripting-Editor}
-            breakScriptButton();
+            script_clearEditorRunner();
             // ###END###{Scripting-Editor}
 
             dialogclose(0);
@@ -11974,6 +11974,7 @@
                     messagebox(title, "Invalid script file.");
                     return;
                 }
+                script_clearEditorRunner();
                 script_setBuildBlocks(x['blocks']);
                 if (Array.isArray(x['scriptBlocks'])) script_BlockScript = x['scriptBlocks'].filter(script_record);
                 else if (!script_BuildingBlocks) script_BlockScript = [];
@@ -11997,13 +11998,12 @@
 
                 // Reset the script state
                 fupdatescript();
-                if (!script_BuildingBlocks) Q('scriptarea').value = script_text(x['scriptText']);
-                delete scriptstate;
+                if (!script_BuildingBlocks) script_setEditorSource(script_text(x['scriptText']));
                 resetScriptButton();
                 return;
             }
             // ###END###{Scripting-Editor}
-            if (intent !== 'run') return;
+            if (intent !== 'run' || scriptstate) return;
             var startvars = { '_interactive':1 };
             // ###BEGIN###{Certificates}
             startvars['_certificates'] = 1;
@@ -12023,37 +12023,37 @@
             // ###BEGIN###{Mode-WebSite}
             startvars['_mode'] = 'WebSite';
             // ###END###{Mode-WebSite}
-            if (compiled) scriptstate = script_setup(compiled, startvars);
-            if (scriptstate) {
-                scriptstate.wsstack = wsstack;
-                scriptstate.amtstack = amtstack;
-                scriptstate.onStep = script_updateScriptState;
-                scriptstate.onConsole = script_console;
-                scriptstate.start(100);
+            var runner = compiled ? script_setup(compiled, startvars) : null;
+            if (runner) {
+                runner.wsstack = wsstack;
+                runner.amtstack = amtstack;
+                runner.onStep = script_updateScriptState;
+                runner.onConsole = script_console;
+                scriptstate = runner;
+                runner.start(100);
             } else {
                 messagebox("Run Script", "Invalid script file.");
             }
         }
 
         // Called when the script changes state, displays the green status bar at the top of the web page.
-        function script_updateScriptState() {
-            if (scriptstate) {
-                QV('id_scriptstatus', scriptstate.state > 0); center();
-                if (scriptstate.state == 0) {
-                    // ###BEGIN###{Mode-NodeWebkit}
-                    if (urlvars['autoexit']) { // Exit if script finished running
-                        require('nw.gui').Window.get().close();
-                        //require('nw.gui').App.quit();
-                        return;
-                    }
-                    // ###END###{Mode-NodeWebkit}
-                    scriptstate = undefined;
+        function script_updateScriptState(runner) {
+            if (runner !== scriptstate) return;
+            QV('id_scriptstatus', runner.state > 0); center();
+            if (runner.state == 0) {
+                scriptstate = null;
+                script_disposeRunner(runner);
+                // ###BEGIN###{Mode-NodeWebkit}
+                if (urlvars['autoexit']) { // Exit if script finished running
+                    require('nw.gui').Window.get().close();
                 }
+                // ###END###{Mode-NodeWebkit}
             }
         }
 
         // Called by a running script to update the console. The last message in the console is displayed in the top green bar.
-        function script_console(msg) {
+        function script_console(msg, runner) {
+            if (runner !== scriptstate) return;
             if (msg.indexOf('INFO: ') == 0) { msg = msg.substring(6); }
             if (msg.indexOf('SUCCESS: ') == 0) { msg = msg.substring(9); }
             if (msg.indexOf('ERROR: ') == 0) { msg = msg.substring(7); }
@@ -12062,12 +12062,19 @@
 
         // Called by the "Stop" button on the script status bar. Causes the script to stop.
         function script_Stop() {
-            if (scriptstate) {
-                if (scriptstate.dialog == true) { setDialogMode(0); }
-                scriptstate.stop();
-                scriptstate.state = 0;
-                script_updateScriptState();
-            }
+            if (!scriptstate) return;
+            scriptstate.state = 0;
+            script_updateScriptState(scriptstate);
+        }
+
+        function script_disposeRunner(runner) {
+            if (!runner) return;
+            runner.disposed = true;
+            runner.state = 0;
+            runner.onStep = runner.onConsole = null;
+            runner.stop();
+            if (xxdialogTag === runner) setDialogMode(0);
+            runner.dialog = false;
         }
 
 // ###END###{Scripting}
@@ -12080,7 +12087,8 @@
         var script_BlockScript = []; // List of blocks that are part of the current script.
         var script_BlockScriptSelectedId = null; // The identifier of the currently selected block.
         var script_BuilderView = 0; // 0 = Editor View, 1 = Builder View
-        var editscriptstate; // This is the instance of the script runner used by the editor. This is different from the runner used by the web page.
+        var editscriptstate = null; // The editor has its own runner, separate from the page runner.
+        var editscriptSource = null;
 
         function script_record(value) { return value != null && typeof value === 'object' && !Array.isArray(value); }
         function script_keys(value) { return value != null && typeof value === 'object' ? Object.keys(value) : []; }
@@ -12207,7 +12215,7 @@
                 x += '#value=' + script_valueText(v.value) + '\r\n##SWAP %%%' + i + '%%% ' + script_valueText(v.value) + '\r\n';
             }
             x += '##!VAR!##\r\n##SWAP %%%~%%% 0\r\n\r\n##!BLOCK!##\r\n' + script_text(b.code) + '\r\n##!BLOCK!##\r\n';
-            Q('scriptarea').value = x;
+            script_setEditorSource(x);
         }
 
         function script_fConvertScriptToJsonBlock(script) {
@@ -12473,7 +12481,7 @@
                 }
                 var end = script_own(script_BuildingBlocks, '_end');
                 if (end) { script += '##### Ending Block #####\r\n' + script_text(end.code) + '\r\nHighlightBlock\r\n'; }
-                Q('scriptarea').value = script;
+                script_setEditorSource(script);
             }
         }
 
@@ -12498,29 +12506,46 @@
 
         // Clear the script editor
         function script_newScriptDlgOk() {
+            script_clearEditorRunner();
             script_setBuildBlocks(script_StartingBuildingBlocks);
             script_BlockScript = [];
             script_BlockScriptSelectedId = null;
-            delete editscriptstate;
             scriptViewButton(script_BuildingBlocks?1:0);
-            QH('variables', '');
-            Q('scriptarea').value = '';
+            script_setEditorSource('');
             resetScriptButton();
+        }
+
+        function script_setEditorSource(source) {
+            Q('scriptarea').value = source;
+            script_editorSourceChanged();
+        }
+
+        function script_editorSourceChanged() {
+            if (editscriptstate && editscriptSource !== Q('scriptarea').value) script_clearEditorRunner();
+        }
+
+        function script_clearEditorRunner() {
+            var runner = editscriptstate;
+            editscriptstate = null;
+            editscriptSource = null;
+            Q('compiledarea').value = '';
+            script_disposeRunner(runner);
+            editscript_updateScriptState(null);
         }
 
         // Compile and reset a script to the starting position
         function resetScriptButton() {
-            // Compile the script
-            breakScriptButton();
-            Q('compiledarea').value = rstr2hex(script_compile(Q('scriptarea').value, function(m) { messagebox("Script Compile Error", script_escape(m)); }));
-            delete editscriptstate;
-
-            // Reset the script environment
+            script_clearEditorRunner();
             Q('console').value = '';
-            QH('variables', '');
-            QH('EditScriptStatus', "Stopped");
             if (script_BuilderView == 1) { fupdatescript(); }
-            if (Q('compiledarea').value.length == 0) return;
+            var source = Q('scriptarea').value, compiled;
+            try {
+                compiled = script_compile(source, function(m) { messagebox("Script Compile Error", script_escape(m)); });
+            } catch (e) {
+                messagebox("Script Compile Error", "Unable to compile this script.");
+                return;
+            }
+            if (!compiled) return;
 
             // Create a new script runtime object
             var startvars = { '_interactive':1 };
@@ -12542,19 +12567,27 @@
             // ###BEGIN###{Mode-WebSite}
             startvars['_mode'] = 'WebSite';
             // ###END###{Mode-WebSite}
-            editscriptstate = script_setup(hex2rstr(Q('compiledarea').value), startvars);
-            editscriptstate.wsstack = wsstack;
-            editscriptstate.amtstack = amtstack;
-            editscriptstate.onStep = editscript_updateScriptState;
-            editscriptstate.onConsole = editscript_console;
-            editscript_updateScriptState(editscriptstate);
+            var runner = script_setup(compiled, startvars);
+            if (!runner) return;
+            runner.wsstack = wsstack;
+            runner.amtstack = amtstack;
+            runner.onStep = editscript_updateScriptState;
+            runner.onConsole = editscript_console;
+            Q('compiledarea').value = rstr2hex(compiled);
+            editscriptSource = source;
+            editscriptstate = runner;
+            editscript_updateScriptState(runner);
+        }
+
+        function script_prepareEditorRunner() {
+            if (!editscriptstate || editscriptSource !== Q('scriptarea').value) resetScriptButton();
+            return editscriptstate;
         }
 
         // Start running the script
         function runScriptButton() {
-            if (editscriptstate == null) resetScriptButton();
-            if (editscriptstate == null) return;
-            editscriptstate.start(100);
+            var runner = script_prepareEditorRunner();
+            if (runner) runner.start(100);
         }
 
         // Stop/Pause the script
@@ -12565,20 +12598,22 @@
 
         // Run one step of the script
         function stepScriptButton() {
-            if (editscriptstate == null) resetScriptButton();
-            if (editscriptstate == null) return;
-            breakScriptButton();
-            editscriptstate.step();
+            var runner = script_prepareEditorRunner();
+            if (!runner) return;
+            runner.stop();
+            runner.step();
         }
 
         // Display a new line into the script console
-        function editscript_console(msg) {
+        function editscript_console(msg, runner) {
+            if (runner !== editscriptstate) return;
             Q('console').value += (msg + '\n');
         }
 
         // Update the script state information and displayed variables
         var script_states = ["Stopped", "Running", "Paused"];
         function editscript_updateScriptState(runstate) {
+            if (runstate !== editscriptstate) return;
             // Update variables
             var r = '';
             if (runstate && runstate != null) {

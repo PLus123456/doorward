@@ -1,5 +1,5 @@
 const eventTypes = [
-  'click', 'dblclick', 'change', 'keyup', 'keypress', 'keydown',
+  'click', 'dblclick', 'change', 'input', 'keyup', 'keypress', 'keydown',
   'dragstart', 'dragend', 'dragenter', 'dragleave', 'dragover', 'drop',
 ];
 

@@ -323,6 +323,123 @@ test('高级脚本 Load 与普通拖入固定为导入，切换面板不能改�
   reads.shift()();
   assert.deepEqual(executions, [text, 100]);
   assert.equal(edits, 1);
+  context.script_onScriptRead({ target: { result: JSON.stringify({ scriptText: text }) } }, 'run');
+  assert.deepEqual(executions, [text, 100]);
+});
+
+test('脚本编辑器只从当前成功编译的文本 Continue 或 Step', async () => {
+  const { context, element, html } = await legacyRenderingFixture();
+  const runnerSource = await readFile(new URL('../../web/amt-script-0.2.0.js', import.meta.url), 'utf8');
+  Object.assign(context, { window: context, atob, btoa, rstr_md5: () => assert.fail('回归用例不执行设备脚本') });
+  runInNewContext(compileLegacyScriptRunner(runnerSource), context);
+
+  const sourceArea = element('scriptarea'), compiledArea = element('compiledarea');
+  const prepared = [];
+  const compile = context.script_compile;
+  const unexpectedFailure = '# Normal & "draft"';
+  element('blockfilter').value = '';
+  context.script_compile = (source, report) => {
+    assert.equal(context.editscriptstate, null);
+    assert.equal(compiledArea.value, '');
+    if (source === unexpectedFailure) throw new Error('compile fixture');
+    return compile(source, report);
+  };
+  context.script_setup = (compiled) => {
+    const activity = [];
+    const runner = {
+      activity, variables: {}, state: 1, ip: 0, script: compiled.slice(6),
+      start: () => activity.push('continue'), stop: () => activity.push('stop'), step: () => activity.push('step'),
+    };
+    prepared.push(runner);
+    return runner;
+  };
+
+  sourceArea.value = '# Normal & "notes"\n  \t\n';
+  context.resetScriptButton();
+  const [first] = prepared;
+  assert.equal(context.editscriptstate, first);
+  assert.match(compiledArea.value, /^247d2945/i);
+  context.runScriptButton();
+  context.stepScriptButton();
+  assert.equal(prepared.length, 1);
+  assert.deepEqual(first.activity, ['continue', 'stop', 'step']);
+
+  // 即使程序修改正文没有 input 事件，继续也要重新编译。
+  sourceArea.value = '"Work & notes"';
+  context.runScriptButton();
+  assert.equal(context.editscriptstate, null);
+  assert.equal(compiledArea.value, '');
+  assert.match(element('id_dialogMessage').innerHTML, /Work &amp; notes/);
+  context.stepScriptButton();
+  assert.equal(prepared.length, 1);
+  assert.deepEqual(first.activity, ['continue', 'stop', 'step', 'stop']);
+
+  sourceArea.value = '# Another set of notes';
+  context.resetScriptButton();
+  const second = prepared[1];
+  const reportStep = second.onStep, reportConsole = second.onConsole;
+  const input = /id="scriptarea"[^>]+data-legacy-static-input="(\d+)"/.exec(html);
+  assert.ok(input);
+  sourceArea.value = unexpectedFailure;
+  context.legacyStaticHandlers[Number(input[1])]({});
+  assert.equal(context.editscriptstate, null);
+  assert.equal(compiledArea.value, '');
+  assert.deepEqual(second.activity, ['stop']);
+  assert.equal(second.onStep, null);
+  assert.equal(second.onConsole, null);
+  reportStep(second);
+  reportConsole('Old note', second);
+  assert.equal(element('console').value, '');
+  assert.equal(element('EditScriptStatus').textContent, 'Stopped, No Script');
+  context.stepScriptButton();
+  assert.equal(context.editscriptstate, null);
+  assert.equal(compiledArea.value, '');
+  assert.deepEqual(second.activity, ['stop']);
+
+  sourceArea.value = '# New normal notes';
+  context.resetScriptButton();
+  const third = prepared[2];
+  context.script_newScriptDlgOk();
+  assert.deepEqual(third.activity, ['stop']);
+  assert.equal(sourceArea.value, '');
+  assert.equal(context.editscriptstate, prepared[3]);
+  context.script_setBuildBlocks({ notes: { name: 'Normal notes', code: '# Work & notes' } });
+  context.script_faddblock(0);
+  assert.deepEqual(prepared[3].activity, ['stop']);
+  assert.equal(context.editscriptstate, null);
+  assert.match(sourceArea.value, /Work & notes/);
+  context.stepScriptButton();
+  assert.equal(context.editscriptstate, prepared[4]);
+  assert.deepEqual(prepared[4].activity, ['stop', 'step']);
+});
+
+test('已移除的脚本运行器忽略待处理的对话框和响应回调', async () => {
+  const { context, element } = await legacyRenderingFixture();
+  const runnerSource = await readFile(new URL('../../web/amt-script-0.2.0.js', import.meta.url), 'utf8');
+  const timers = [];
+  Object.assign(context, { window: context, atob, btoa, clearInterval: () => {},
+    setInterval: (callback) => { timers.push(callback); return timers.length; }, rstr_md5: () => '' });
+  runInNewContext(compileLegacyScriptRunner(runnerSource), context);
+
+  element('scriptarea').value = '# Normal notes';
+  context.resetScriptButton();
+  const runner = context.editscriptstate;
+  assert.ok(runner);
+  const timer = () => runner.step();
+  context.setDialogMode(11, 'Normal notes', 3, runner.xxStepDialogOk, null, runner);
+  context.script_clearEditorRunner();
+  assert.equal(context.xxdialogTag, undefined);
+  runner.xxStepDialogOk(1);
+  runner.xxWsmanReturn(null, 'device', {}, 200);
+  runner.xxSignWithDummyCaReturn(new Uint8Array());
+  runner.reset();
+  runner.start(100);
+  timer();
+  assert.equal(runner.state, 0);
+  assert.equal(runner.variables.DialogSelect, undefined);
+  assert.equal(runner.variables.device, undefined);
+  assert.equal(runner.variables.signed_cert, undefined);
+  assert.deepEqual(timers, []);
 });
 
 test('高级页将远程服务器和定时唤醒名称按原文显示', async () => {
