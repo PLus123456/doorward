@@ -106,7 +106,7 @@ export function CreateUserDialog({
       }
 
       setFormError(
-        err instanceof Error && err.message ? err.message : '添加失败，请稍后再试。',
+        err instanceof Error && err.message ? err.message : '无法连接服务器，添加未完成，请重试',
       );
     }
   }
@@ -129,7 +129,7 @@ export function CreateUserDialog({
             clearFieldError('username');
             setFormError(null);
           }}
-          hint="小写字母和数字，3 到 32 位"
+          hint="3–32 位小写字母或数字"
           error={fieldErrors.username}
           autoComplete="off"
           disabled={submitting}

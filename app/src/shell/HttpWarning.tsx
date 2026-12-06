@@ -11,7 +11,7 @@ export function HttpWarning() {
 
   return (
     <p className={styles.banner} role="status">
-      现在是明文 HTTP：登录密码和远程画面在局域网里没有加密。
+      当前为明文 HTTP，登录密码与远程画面未加密
     </p>
   );
 }

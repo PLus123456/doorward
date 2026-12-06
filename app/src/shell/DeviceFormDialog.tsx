@@ -89,10 +89,10 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
     const nextErrors: FieldErrors = {};
 
     if (!name.trim()) {
-      nextErrors.name = '请填写名称。';
+      nextErrors.name = '请填写设备名称';
     }
     if (!host.trim()) {
-      nextErrors.host = '请填写 AMT 地址。';
+      nextErrors.host = '请填写 AMT 地址';
     }
 
     const trimmedPort = port.trim();
@@ -103,11 +103,11 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
       parsedPort < 1 ||
       parsedPort > 65535
     ) {
-      nextErrors.port = '端口应为 1 到 65535 的整数。';
+      nextErrors.port = '端口需为 1–65535 的整数';
     }
 
     if (!isEdit && amtPassword === '') {
-      nextErrors.amtPassword = '请填写 AMT 密码。';
+      nextErrors.amtPassword = '请填写 AMT 密码';
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -137,7 +137,7 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
         void queryClient.invalidateQueries({
           queryKey: deviceDetailQueryKey(device.id),
         });
-        toast.show({ message: '已保存。', tone: 'success' });
+        toast.show({ message: '已保存', tone: 'success' });
         setSubmitting(false);
         onClose();
         return;
@@ -169,7 +169,7 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
           ? testErr.message
           : testErr instanceof Error && testErr.message
             ? testErr.message
-            : '连接测试失败。';
+            : '连接测试失败';
         toast.show({ message, tone: 'error' });
       }
     } catch (err) {
@@ -203,7 +203,7 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
       }
 
       setFormError(
-        err instanceof Error && err.message ? err.message : '保存失败，请稍后再试。',
+        err instanceof Error && err.message ? err.message : '无法连接服务器，保存未生效，请重试',
       );
     }
   }
@@ -223,7 +223,7 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
             setName(e.target.value);
             clearFieldError('name');
           }}
-          placeholder="例如：办公室的工作站"
+          placeholder="例如：办公室工作站"
           error={fieldErrors.name}
           required
         />
@@ -235,7 +235,7 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
             setNote(e.target.value);
             clearFieldError('note');
           }}
-          hint="可以不填"
+          hint="选填"
           error={fieldErrors.note}
         />
 
@@ -249,7 +249,7 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
               clearFieldError('host');
             }}
             placeholder="198.51.100.x"
-            hint="只能填配置文件允许的地址。"
+            hint="仅支持配置白名单内的地址"
             error={fieldErrors.host}
             required
           />
@@ -268,7 +268,7 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
         </div>
 
         <Switch
-          label="到设备这一段用 TLS"
+          label="使用 TLS 加密连接"
           checked={tls}
           onChange={handleTlsChange}
         />
@@ -293,8 +293,8 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
               setAmtPassword(e.target.value);
               clearFieldError('amtPassword');
             }}
-            placeholder={isEdit ? '不填就不改' : undefined}
-            hint="存在跳板机上，加密保存，之后任何地方都看不到。"
+            placeholder={isEdit ? '留空则不修改' : undefined}
+            hint="将加密保存在服务端，后续不再明文显示"
             error={fieldErrors.amtPassword}
             required={!isEdit}
           />

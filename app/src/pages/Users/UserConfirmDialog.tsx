@@ -60,7 +60,7 @@ export function UserConfirmDialog({
 
       await getApi().resetUserTotp(user.id);
       void queryClient.invalidateQueries({ queryKey: ['users'] });
-      toast.show({ message: '已重置两步验证。', tone: 'success' });
+      toast.show({ message: '已重置两步验证', tone: 'success' });
       setSubmitting(false);
       onClose();
     } catch (err) {
@@ -70,7 +70,7 @@ export function UserConfirmDialog({
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '没连上服务器，这一步没有做成。请再试一次。';
+          : '无法连接服务器，操作未完成，请重试';
       toast.show({ message, tone: 'error' });
     }
   }
@@ -99,8 +99,8 @@ export function UserConfirmDialog({
     >
       <p className={styles.desc}>
         {isPassword
-          ? '重置后会生成一个新的临时密码，对方下次登录必须改掉它。'
-          : '重置后，这个用户的两步验证会关闭；如果系统要求两步验证，对方下次登录需要重新开启。'}
+          ? '重置后将生成新的临时密码，对方下次登录后必须修改。'
+          : '重置后将关闭该用户的两步验证；若系统强制开启，对方下次登录需重新绑定。'}
       </p>
     </Dialog>
   );

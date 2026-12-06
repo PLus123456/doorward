@@ -142,7 +142,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   } catch {
     throw new ApiClientError(0, {
       error: 'network',
-      message: '连不上服务器，请检查网络连接。',
+      message: '无法连接服务器，请检查网络',
     });
   }
 
@@ -163,7 +163,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     const message =
       typeof parsed?.message === 'string' && parsed.message
         ? parsed.message
-        : '没连上服务器，这一步没有做成。请再试一次。';
+        : '无法连接服务器，操作未完成，请重试';
 
     const clientErr = new ApiClientError(res.status, {
       error: errorCode,

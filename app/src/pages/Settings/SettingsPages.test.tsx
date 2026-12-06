@@ -63,7 +63,7 @@ describe('Settings pages', () => {
 
     renderWithProviders(<AccountSettingsPage />, '/settings/account');
     await waitFor(() => {
-      expect(screen.getByText('没开')).toBeInTheDocument();
+      expect(screen.getByText('未开启')).toBeInTheDocument();
     });
     expect(screen.getByRole('link', { name: '我的账户' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '安全' })).not.toBeInTheDocument();
@@ -116,21 +116,21 @@ describe('Settings pages', () => {
     renderWithProviders(<AccountSettingsPage />, '/settings/account');
 
     expect(await screen.findByText(`${'A'.repeat(60)}…`)).toHaveAttribute('title', 'A'.repeat(70));
-    expect(screen.getByText(/30 分钟不操作自动退出 · 这次登录 .* 到期/)).toBeInTheDocument();
-    expect(screen.getByText('这一个')).toBeInTheDocument();
+    expect(screen.getByText(/30 分钟无操作自动退出 · 本次登录将于 .* 到期/)).toBeInTheDocument();
+    expect(screen.getByText('当前设备')).toBeInTheDocument();
 
     // 两次密码不一致
     fireEvent.change(screen.getByLabelText('当前密码'), { target: { value: 'mock' } });
     fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'new-pass-1234' } });
-    fireEvent.change(screen.getByLabelText('再输一次'), { target: { value: 'different-1234' } });
-    fireEvent.click(screen.getByRole('button', { name: '改密码' }));
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'different-1234' } });
+    fireEvent.click(screen.getByRole('button', { name: '修改密码' }));
 
-    expect(screen.getByText('两次输入的新密码不一致。')).toBeInTheDocument();
+    expect(screen.getByText('两次输入的新密码不一致')).toBeInTheDocument();
     expect(changePasswordSpy).not.toHaveBeenCalled();
 
     // 修正后提交
-    fireEvent.change(screen.getByLabelText('再输一次'), { target: { value: 'new-pass-1234' } });
-    fireEvent.click(screen.getByRole('button', { name: '改密码' }));
+    fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'new-pass-1234' } });
+    fireEvent.click(screen.getByRole('button', { name: '修改密码' }));
 
     await waitFor(() => {
       expect(changePasswordSpy).toHaveBeenCalledWith({
@@ -139,10 +139,10 @@ describe('Settings pages', () => {
       });
     });
 
-    expect(await screen.findByText('密码改了。其他地方的登录都已退出。')).toBeInTheDocument();
+    expect(await screen.findByText('密码已修改，其他设备上的登录均已退出')).toBeInTheDocument();
     expect((screen.getByLabelText('当前密码') as HTMLInputElement).value).toBe('');
     expect((screen.getByLabelText('新密码') as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText('再输一次') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('确认新密码') as HTMLInputElement).value).toBe('');
     expect(listMySessionsSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
 
     // 退出另一台设备
@@ -180,22 +180,22 @@ describe('Settings pages', () => {
 
     renderWithProviders(<AccountSettingsPage />, '/settings/account');
 
-    expect(await screen.findByText('没开')).toBeInTheDocument();
+    expect(await screen.findByText('未开启')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '开启' }));
 
     expect(await screen.findByText('SECRETKEY')).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('验证器里的六位数字'), { target: { value: '123456' } });
+    fireEvent.change(screen.getByLabelText('6 位验证码'), { target: { value: '123456' } });
 
-    expect(await screen.findByText('恢复码离开这个页面就再也看不到了。')).toBeInTheDocument();
+    expect(await screen.findByText('恢复码仅显示这一次，关闭后无法再次查看')).toBeInTheDocument();
     expect(screen.getByText('CODE-1111')).toBeInTheDocument();
     const finishBtn = screen.getByRole('button', { name: '完成' });
     expect(finishBtn).toBeDisabled();
 
-    fireEvent.click(screen.getByLabelText('我已经把恢复码存好了'));
+    fireEvent.click(screen.getByLabelText('我已妥善保存恢复码'));
     expect(finishBtn).toBeEnabled();
     fireEvent.click(finishBtn);
 
-    expect(await screen.findByText('已开')).toBeInTheDocument();
+    expect(await screen.findByText('已开启')).toBeInTheDocument();
 
     // 关闭两步验证：先触发服务端错误，再正常关闭
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
@@ -211,8 +211,8 @@ describe('Settings pages', () => {
     fireEvent.change(within(dialog).getByLabelText('验证码'), { target: { value: '654321' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭两步验证' }));
 
-    expect(await screen.findByText('已关闭两步验证。')).toBeInTheDocument();
-    expect(await screen.findByText('没开')).toBeInTheDocument();
+    expect(await screen.findByText('已关闭两步验证')).toBeInTheDocument();
+    expect(await screen.findByText('未开启')).toBeInTheDocument();
   });
 
   it('安全设置：保存后用返回值回填并提示变化字段，支持校验错误与测试通知', async () => {
@@ -251,27 +251,27 @@ describe('Settings pages', () => {
 
     renderWithProviders(<SecuritySettingsPage />, '/settings/security');
 
-    const idleInput = (await screen.findByLabelText('无操作多久自动退出（分钟）')) as HTMLInputElement;
+    const idleInput = (await screen.findByLabelText('闲置自动退出（分钟）')) as HTMLInputElement;
     expect(idleInput.value).toBe('30');
 
     // 先触发字段校验错误
-    fireEvent.change(screen.getByLabelText('连续输错几次锁定'), { target: { value: '99' } });
+    fireEvent.change(screen.getByLabelText('连续输错锁定次数'), { target: { value: '99' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(await screen.findByText('不能大于 20。')).toBeInTheDocument();
 
     // 修正后保存，服务端调整了 idleTimeoutMin / requireTotp / defaultDesktopQuality
-    fireEvent.change(screen.getByLabelText('连续输错几次锁定'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('连续输错锁定次数'), { target: { value: '5' } });
     fireEvent.change(idleInput, { target: { value: '2' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
 
-    expect(await screen.findByText('已保存。')).toBeInTheDocument();
+    expect(await screen.findByText('已保存')).toBeInTheDocument();
     expect(idleInput.value).toBe('5');
-    expect(screen.getByText('保存后是 5')).toBeInTheDocument();
-    expect(screen.getByText('保存后是 开')).toBeInTheDocument();
-    expect(screen.getByText('保存后是 灰度')).toBeInTheDocument();
+    expect(screen.getByText('保存后已调整为 5')).toBeInTheDocument();
+    expect(screen.getByText('保存后已调整为 开')).toBeInTheDocument();
+    expect(screen.getByText('保存后已调整为 灰度')).toBeInTheDocument();
 
     // 发一条测试
-    fireEvent.click(screen.getByRole('button', { name: '发一条测试' }));
+    fireEvent.click(screen.getByRole('button', { name: '发送测试' }));
     expect(await screen.findByText('还没填写通知地址。')).toBeInTheDocument();
   });
 
@@ -300,7 +300,7 @@ describe('Settings pages', () => {
     expect(screen.getByText('10.0.0.10')).toBeInTheDocument();
     expect(screen.getByText('/var/lib/amt-console')).toBeInTheDocument();
     expect(
-      screen.getByText('允许连接的地址写在服务器的配置文件里，网页上改不了。'),
+      screen.getByText('允许连接的设备白名单在服务器配置文件中管理，网页端仅支持查看。'),
     ).toBeInTheDocument();
   });
 });

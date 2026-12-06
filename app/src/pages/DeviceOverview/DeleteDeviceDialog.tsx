@@ -65,7 +65,7 @@ export function DeleteDeviceDialog({ open, onClose, device }: DeleteDeviceDialog
       } catch {
         /* 刷新失败仍保留已过滤缓存 */
       }
-      toast.show({ message: '已删除设备。', tone: 'success' });
+      toast.show({ message: '设备已删除', tone: 'success' });
       setSubmitting(false);
       onClose();
       void navigate('/devices', { replace: true });
@@ -78,7 +78,7 @@ export function DeleteDeviceDialog({ open, onClose, device }: DeleteDeviceDialog
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '删除设备失败，请稍后再试。';
+          : '删除设备失败，请稍后重试';
       toast.show({ message, tone: 'error' });
     }
   }
@@ -115,10 +115,10 @@ export function DeleteDeviceDialog({ open, onClose, device }: DeleteDeviceDialog
     >
       <form className={styles.form} onSubmit={handleSubmit} noValidate>
         <p className={styles.desc}>
-          删除后，这台设备的连接配置和已存的 AMT 密码会一起清除。请输入设备名确认。
+          删除后将清除该设备的连接配置与已存 AMT 密码，且无法恢复。请输入设备名称确认。
         </p>
         <Field
-          label="输入设备名"
+          label="输入设备名称确认"
           value={confirmName}
           onChange={(e) => setConfirmName(e.target.value)}
           placeholder={device.name}

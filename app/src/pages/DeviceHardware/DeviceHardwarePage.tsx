@@ -43,7 +43,7 @@ function formatHardwareError(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
   }
-  return '硬件信息读不到，请稍后再试。';
+  return '无法获取硬件信息，请稍后重试';
 }
 
 function renderHardwareBody(activeTab: HardwareTabKey, data: Hardware) {
@@ -58,7 +58,7 @@ function renderHardwareBody(activeTab: HardwareTabKey, data: Hardware) {
     if (items.length === 0) {
       return (
         <Panel>
-          <EmptyState message="没有读到。" />
+          <EmptyState message="暂无硬件信息" />
         </Panel>
       );
     }
@@ -80,7 +80,7 @@ function renderHardwareBody(activeTab: HardwareTabKey, data: Hardware) {
   if (groups.length === 0) {
     return (
       <Panel>
-        <EmptyState message="没有读到。" />
+        <EmptyState message="暂无硬件信息" />
       </Panel>
     );
   }
@@ -94,7 +94,7 @@ function renderHardwareBody(activeTab: HardwareTabKey, data: Hardware) {
           className={styles.itemPanel}
         >
           {items.length === 0 ? (
-            <EmptyState message="没有读到。" />
+            <EmptyState message="暂无硬件信息" />
           ) : (
             <KVList columns={1} items={toKvItems(items)} />
           )}
@@ -145,7 +145,7 @@ function DeviceHardwareContent({ detail }: { detail: DeviceDetail }) {
     if (!hardwareQuery.data) {
       return (
         <Panel>
-          <EmptyState message="没有读到。" />
+          <EmptyState message="暂无硬件信息" />
         </Panel>
       );
     }

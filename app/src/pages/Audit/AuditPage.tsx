@@ -39,7 +39,7 @@ const TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'device.create,device.update,device.delete,advanced.op', label: '设备变更' },
   {
     value: 'user.create,user.update,user.delete,account.password,account.totp,settings.update',
-    label: '用户和设置',
+    label: '用户与设置',
   },
   { value: 'denied', label: '被拒绝' },
 ];
@@ -116,13 +116,13 @@ const AUDIT_COLUMNS: TableColumn<AuditRecord>[] = [
   },
   {
     key: 'user',
-    header: '谁',
+    header: '操作者',
     width: '70px',
     render: (row) => row.user ?? '—',
   },
   {
     key: 'summary',
-    header: '做了什么',
+    header: '操作内容',
     width: 'minmax(0, 1fr)',
     render: (row) => row.summary,
   },
@@ -223,11 +223,11 @@ export function AuditPage() {
         queryClient.invalidateQueries({ queryKey: ['active-sessions'] }),
         queryClient.invalidateQueries({ queryKey: DEVICES_QUERY_KEY }),
       ]);
-      toast.show({ message: '已断开连接。', tone: 'success' });
+      toast.show({ message: '已断开连接', tone: 'success' });
     },
     onError: (err) => {
       toast.show({
-        message: resolveErrorMessage(err, '断开连接失败，请稍后再试。'),
+        message: resolveErrorMessage(err, '断开连接失败，请稍后重试'),
         tone: 'error',
       });
     },
@@ -268,12 +268,12 @@ export function AuditPage() {
   } else if (activeSessionsQuery.error && !activeSessionsQuery.data) {
     sessionsContent = (
       <ErrorState
-        message={resolveErrorMessage(activeSessionsQuery.error, '连接列表读不到，请稍后再试。')}
+        message={resolveErrorMessage(activeSessionsQuery.error, '无法获取活动连接，请稍后重试')}
         onRetry={() => void activeSessionsQuery.refetch()}
       />
     );
   } else if (!activeSessionsQuery.data || activeSessionsQuery.data.length === 0) {
-    sessionsContent = <EmptyState message="现在没有连接。" />;
+    sessionsContent = <EmptyState message="当前无活动连接" />;
   } else {
     sessionsContent = (
       <div className={styles.sessionsScroll}>
@@ -325,7 +325,7 @@ export function AuditPage() {
     tableContent = (
       <Panel>
         <ErrorState
-          message={resolveErrorMessage(auditQuery.error, '操作记录读不到，请稍后再试。')}
+          message={resolveErrorMessage(auditQuery.error, '无法获取操作记录，请稍后重试')}
           onRetry={() => void auditQuery.refetch()}
         />
       </Panel>
@@ -333,7 +333,7 @@ export function AuditPage() {
   } else if (!auditQuery.data || auditQuery.data.items.length === 0) {
     tableContent = (
       <Panel>
-        <EmptyState message="还没有操作记录。" />
+        <EmptyState message="暂无操作记录" />
       </Panel>
     );
   } else {
@@ -370,7 +370,7 @@ export function AuditPage() {
     <div className={styles.page}>
       <PageHead
         title="操作记录"
-        description="谁在什么时候做了什么。只增不改。"
+        description="记录所有操作行为，仅追加不可篡改"
         action={
           isAdmin && exportUrl ? (
             <Button variant="secondary" icon="download" href={exportUrl} download>
@@ -380,7 +380,7 @@ export function AuditPage() {
         }
       />
 
-      <Panel title="现在">{sessionsContent}</Panel>
+      <Panel title="正在进行的连接">{sessionsContent}</Panel>
 
       <div className={styles.filters}>
         {isAdmin ? (
@@ -389,7 +389,7 @@ export function AuditPage() {
             label="用户"
             className={styles.filterField}
             value={userParam}
-            hint={usersQuery.isError ? '清单读不到' : undefined}
+            hint={usersQuery.isError ? '列表加载失败' : undefined}
             onChange={(e) => updateFilter('user', e.target.value)}
           >
             <option value="">全部</option>
@@ -406,7 +406,7 @@ export function AuditPage() {
           label="设备"
           className={styles.filterField}
           value={deviceIdParam}
-          hint={devicesQuery.isError ? '清单读不到' : undefined}
+          hint={devicesQuery.isError ? '列表加载失败' : undefined}
           onChange={(e) => updateFilter('deviceId', e.target.value)}
         >
           <option value="">全部</option>
@@ -460,7 +460,7 @@ export function AuditPage() {
         }
       >
         {detailItems.length === 0 ? (
-          <EmptyState message="没有更多详情。" />
+          <EmptyState message="无更多详情" />
         ) : (
           <KVList columns={1} items={detailItems} />
         )}

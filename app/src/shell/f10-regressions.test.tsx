@@ -136,13 +136,13 @@ describe('review regressions', () => {
     expect(await screen.findByRole('heading', { name: '实验室主机' })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole('button', { name: '删除设备' }));
     const dialog = await screen.findByRole('dialog', { name: '删除设备：实验室主机' });
-    fireEvent.change(within(dialog).getByLabelText('输入设备名'), {
+    fireEvent.change(within(dialog).getByLabelText('输入设备名称确认'), {
       target: { value: '实验室主机' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: '删除设备' }));
 
     expect(await screen.findByRole('heading', { name: '工作站 B' })).toBeInTheDocument();
-    expect(screen.queryByText('没有这台设备。')).not.toBeInTheDocument();
+    expect(screen.queryByText('找不到这台设备')).not.toBeInTheDocument();
   });
 
   it('第 2 条与第 4 条：刷新失败保留远程桌面连接并显示提示条，桌面断开后已挂载镜像仍可卸载', async () => {
@@ -229,14 +229,14 @@ describe('review regressions', () => {
       await qc.refetchQueries({ queryKey: ['device', 'dev-lab'] });
     });
 
-    expect(await screen.findByText(/设备信息读不到，下面是 .*读到的。/)).toBeInTheDocument();
+    expect(await screen.findByText(/设备刷新失败，当前显示 .*的数据/)).toBeInTheDocument();
     expect(desktopCloseSpy).not.toHaveBeenCalled();
 
     // 恢复正常后再试一次，提示条消失
     failGetDevice = false;
-    fireEvent.click(screen.getByRole('button', { name: '再试一次' }));
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => {
-      expect(screen.queryByText(/设备信息读不到/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/设备刷新失败/)).not.toBeInTheDocument();
     });
     expect(desktopCloseSpy).not.toHaveBeenCalled();
 
@@ -253,7 +253,7 @@ describe('review regressions', () => {
 
     // 断开远程桌面
     fireEvent.click(screen.getByRole('button', { name: '断开' }));
-    expect(await screen.findByText('已断开。')).toBeInTheDocument();
+    expect(await screen.findByText('已断开连接')).toBeInTheDocument();
 
     // 远程桌面断开后，「镜像已挂载」菜单仍可点并能卸载
     expect(mediaBtn).toBeEnabled();
@@ -384,25 +384,25 @@ describe('review regressions', () => {
 
     // 先点添加 → 触发再验证弹窗 → 点取消，表单保留且未创建
     fireEvent.click(within(formDialog).getByRole('button', { name: '添加' }));
-    const reauthModal1 = await screen.findByRole('dialog', { name: '这一步要再验证一次身份' });
+    const reauthModal1 = await screen.findByRole('dialog', { name: '请重新验证身份' });
     fireEvent.click(within(reauthModal1).getByRole('button', { name: '取消' }));
     await waitFor(() => {
-      expect(screen.queryByRole('dialog', { name: '这一步要再验证一次身份' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('dialog', { name: '请重新验证身份' })).not.toBeInTheDocument();
     });
     expect(createCalls).toHaveLength(0);
     expect((within(formDialog).getByLabelText('名称') as HTMLInputElement).value).toBe('新设备');
 
     // 再点添加 → 输入错误验证码看提示 → 输入正确后自动重发并成功
     fireEvent.click(within(formDialog).getByRole('button', { name: '添加' }));
-    const reauthModal2 = await screen.findByRole('dialog', { name: '这一步要再验证一次身份' });
+    const reauthModal2 = await screen.findByRole('dialog', { name: '请重新验证身份' });
     fireEvent.change(within(reauthModal2).getByLabelText('密码'), { target: { value: 'mock' } });
-    fireEvent.change(within(reauthModal2).getByLabelText('六位验证码'), {
+    fireEvent.change(within(reauthModal2).getByLabelText('6 位验证码'), {
       target: { value: '000000' },
     });
     fireEvent.click(within(reauthModal2).getByRole('button', { name: '验证' }));
-    expect(await within(reauthModal2).findByText('验证码不对。')).toBeInTheDocument();
+    expect(await within(reauthModal2).findByText('验证码错误')).toBeInTheDocument();
 
-    fireEvent.change(within(reauthModal2).getByLabelText('六位验证码'), {
+    fireEvent.change(within(reauthModal2).getByLabelText('6 位验证码'), {
       target: { value: '123456' },
     });
     fireEvent.click(within(reauthModal2).getByRole('button', { name: '验证' }));
@@ -479,7 +479,7 @@ describe('review regressions', () => {
       </QueryClientProvider>,
     );
 
-    const codeInput = await screen.findByLabelText('验证器里的六位数字');
+    const codeInput = await screen.findByLabelText('6 位验证码');
     fireEvent.change(codeInput, { target: { value: '123456' } });
 
     const recoveryDialog = await screen.findByRole('dialog', { name: '恢复码' });
@@ -489,7 +489,7 @@ describe('review regressions', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: '恢复码' })).toBeInTheDocument();
 
-    fireEvent.click(within(recoveryDialog).getByLabelText('我已经把恢复码存好了'));
+    fireEvent.click(within(recoveryDialog).getByLabelText('我已妥善保存恢复码'));
     fireEvent.click(within(recoveryDialog).getByRole('button', { name: '完成' }));
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledTimes(1);
@@ -529,7 +529,7 @@ describe('review regressions', () => {
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'mock' } });
     fireEvent.click(screen.getByRole('button', { name: '下一步' }));
 
-    expect(await screen.findByText(/请求太频繁.*0 分 12 秒后再试/)).toBeInTheDocument();
+    expect(await screen.findByText(/请求太频繁.*12 秒后再试/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '下一步' })).toBeDisabled();
     expect(getSessionSpy).toHaveBeenCalledTimes(1);
   });
@@ -572,7 +572,7 @@ describe('review regressions', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getAllByText('清单读不到')).toHaveLength(2);
+      expect(screen.getAllByText('列表加载失败')).toHaveLength(2);
     });
     const durationEl = screen.getByText(/已连 2 分钟/);
     expect(durationEl.textContent).not.toContain('·');
@@ -605,7 +605,7 @@ describe('review regressions', () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.queryByLabelText('无操作多久自动退出（分钟）')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('闲置自动退出（分钟）')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('远程桌面默认画质')).not.toBeInTheDocument();
 
     act(() => {
@@ -620,7 +620,7 @@ describe('review regressions', () => {
       });
     });
 
-    const idleInput = (await screen.findByLabelText('无操作多久自动退出（分钟）')) as HTMLInputElement;
+    const idleInput = (await screen.findByLabelText('闲置自动退出（分钟）')) as HTMLInputElement;
     expect(idleInput.value).toBe('45');
     expect((screen.getByLabelText('远程桌面默认画质') as HTMLSelectElement).value).toBe('gray');
   });

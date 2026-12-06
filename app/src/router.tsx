@@ -133,7 +133,7 @@ const routes: RouteObject[] = [
         },
       ]
     : []),
-  { path: '*', element: <PlaceholderPage title="没有这个页面" showHomeLink /> },
+  { path: '*', element: <PlaceholderPage title="页面不存在" showHomeLink /> },
 ];
 
 export const router = createBrowserRouter(routes);

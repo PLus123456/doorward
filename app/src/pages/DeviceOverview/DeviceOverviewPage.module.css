@@ -24,7 +24,7 @@
 .statusRow {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 6px 12px;
 }
 
@@ -144,7 +144,8 @@
 
 .auditTime {
   flex: none;
-  width: 84px;
+  min-width: 88px;
+  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--fs-mono);
   color: var(--fg-3);

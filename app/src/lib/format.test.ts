@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatAgo,
   formatBytes,
+  formatCountdown,
   formatDuration,
   formatElapsed,
   formatFullTime,
@@ -133,5 +134,14 @@ describe('formatBytes', () => {
   it('大于等于 1 GB 用 GB，保留一位小数', () => {
     expect(formatBytes(1024 * 1024 * 1024)).toBe('1.0 GB');
     expect(formatBytes(Math.round(1.5 * 1024 * 1024 * 1024))).toBe('1.5 GB');
+  });
+});
+
+describe('formatCountdown', () => {
+  it('不足 60 秒显示「N 秒」，整分钟显示「M 分钟」，其余显示「M 分 S 秒」', () => {
+    expect(formatCountdown(0)).toBe('0 秒');
+    expect(formatCountdown(15)).toBe('15 秒');
+    expect(formatCountdown(60)).toBe('1 分钟');
+    expect(formatCountdown(75)).toBe('1 分 15 秒');
   });
 });

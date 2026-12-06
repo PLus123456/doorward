@@ -14,27 +14,27 @@ export const ADVANCED_PANEL_GROUPS: ReadonlyArray<AdvancedPanelGroup> = [
   {
     title: '网络',
     items: [
-      { panel: 8, name: '网络设置', description: '有线、无线网卡的地址' },
-      { panel: 17, name: '互联网设置', description: '远程访问（CIRA）和环境检测' },
+      { panel: 8, name: '网络设置', description: '有线与无线网卡配置' },
+      { panel: 17, name: '互联网设置', description: '远程访问（CIRA）与环境检测' },
     ],
   },
   {
     title: '安全',
     items: [
-      { panel: 16, name: '安全设置', description: '证书和 TLS' },
-      { panel: 11, name: 'AMT 用户账户', description: 'AMT 自己的账号和权限' },
-      { panel: 18, name: '系统防护', description: 'System Defense 的过滤规则' },
-      { panel: 19, name: '代理在线监视', description: 'Agent Presence 看门狗' },
+      { panel: 16, name: '安全设置', description: '证书与 TLS 加密' },
+      { panel: 11, name: 'AMT 用户账户', description: 'AMT 内置账号与权限' },
+      { panel: 18, name: '系统防护', description: 'System Defense 网络过滤规则' },
+      { panel: 19, name: '代理在线监视', description: 'Agent Presence 状态监视' },
     ],
   },
   {
     title: '工具',
     items: [
-      { panel: 22, name: '事件订阅', description: '把 AMT 事件发到别处' },
-      { panel: 23, name: '定时唤醒', description: '让机器按时开机' },
-      { panel: 21, name: '第三方数据存储', description: '存在 AMT 里的小块数据' },
-      { panel: 20, name: '脚本编辑器', description: '原版的脚本工具' },
-      { panel: 12, name: 'WS-Man 浏览器', description: '直接查看 AMT 的对象' },
+      { panel: 22, name: '事件订阅', description: 'AMT 事件转发订阅' },
+      { panel: 23, name: '定时唤醒', description: '按计划定时开机' },
+      { panel: 21, name: '第三方数据存储', description: 'AMT 固件数据存储' },
+      { panel: 20, name: '脚本编辑器', description: '原版脚本执行工具' },
+      { panel: 12, name: 'WS-Man 浏览器', description: '直接浏览与调试 AMT 对象' },
     ],
   },
 ];

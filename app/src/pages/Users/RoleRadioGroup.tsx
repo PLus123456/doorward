@@ -9,9 +9,9 @@ interface RoleOption {
 }
 
 const ROLE_OPTIONS: RoleOption[] = [
-  { value: 'admin', label: '管理员', desc: '什么都能做' },
-  { value: 'operator', label: '操作员', desc: '能用设备：远程桌面、串口、电源' },
-  { value: 'viewer', label: '只读', desc: '只能看状态和日志' },
+  { value: 'admin', label: '管理员', desc: '拥有全部管理权限' },
+  { value: 'operator', label: '操作员', desc: '可使用远程桌面、串口与电源' },
+  { value: 'viewer', label: '只读', desc: '仅可查看状态与日志' },
 ];
 
 export interface RoleRadioGroupProps {

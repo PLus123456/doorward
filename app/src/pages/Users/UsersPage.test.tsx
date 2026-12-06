@@ -78,10 +78,10 @@ describe('UsersPage', () => {
 
     // 出错态与重试
     expect(await screen.findByText('服务暂不可用。')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '再试一次' }));
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
 
     // 空列表态
-    expect(await screen.findByText('还没有用户。')).toBeInTheDocument();
+    expect(await screen.findByText('暂无用户')).toBeInTheDocument();
 
     // 重新触发一次成功数据加载
     listMock.mockResolvedValueOnce(sampleUsers);
@@ -92,12 +92,12 @@ describe('UsersPage', () => {
     expect(await screen.findByText('访客')).toBeInTheDocument();
     expect(screen.getByText('操作员')).toBeInTheDocument();
     expect(screen.getByText('只读')).toBeInTheDocument();
-    expect(screen.getAllByText('已开')).toHaveLength(2);
-    expect(screen.getByText('没开')).toBeInTheDocument();
-    expect(screen.getByText('还没登录过')).toBeInTheDocument();
+    expect(screen.getAllByText('已开启')).toHaveLength(2);
+    expect(screen.getByText('未开启')).toBeInTheDocument();
+    expect(screen.getByText('从未登录')).toBeInTheDocument();
     expect(screen.getByText('已停用')).toBeInTheDocument();
     expect(
-      screen.getByText('管理员什么都能做；操作员能用设备：远程桌面、串口、电源；只读只能看状态和日志。'),
+      screen.getByText('权限说明：管理员拥有全部权限；操作员可使用远程桌面、串口与电源；只读仅可查看状态与日志。'),
     ).toBeInTheDocument();
   });
 
@@ -161,7 +161,7 @@ describe('UsersPage', () => {
 
     const pwdDialog = await screen.findByRole('dialog', { name: '临时密码' });
     expect(
-      within(pwdDialog).getByText('只显示这一次。对方第一次登录要改掉它。'),
+      within(pwdDialog).getByText('临时密码仅显示这一次，对方首次登录后必须修改。'),
     ).toBeInTheDocument();
     expect(within(pwdDialog).getByText('mock')).toBeInTheDocument();
 
@@ -254,7 +254,7 @@ describe('UsersPage', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '重置两步验证' }));
     const confirmTotpDialog = await screen.findByRole('dialog', { name: '重置两步验证：ops' });
     fireEvent.click(within(confirmTotpDialog).getByRole('button', { name: '重置两步验证' }));
-    expect(await screen.findByText('已重置两步验证。')).toBeInTheDocument();
+    expect(await screen.findByText('已重置两步验证')).toBeInTheDocument();
 
     // 第 3 行 guest：删除用户需要输入完全一致的用户名
     fireEvent.click(screen.getAllByRole('button', { name: '更多操作' })[2]);

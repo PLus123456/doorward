@@ -17,7 +17,7 @@ function resolveErrorMessage(err: unknown): string {
   if (err instanceof Error && err.message) {
     return err.message;
   }
-  return '系统信息读不到，请再试一次。';
+  return '无法获取系统信息，请重试';
 }
 
 /** 设置 · 系统页（仅管理员，只读展示） */
@@ -94,7 +94,7 @@ export function SystemSettingsPage() {
       <>
         <KVList columns={1} items={items} />
         <p className={styles.note}>
-          允许连接的地址写在服务器的配置文件里，网页上改不了。
+          允许连接的设备白名单在服务器配置文件中管理，网页端仅支持查看。
         </p>
       </>
     );

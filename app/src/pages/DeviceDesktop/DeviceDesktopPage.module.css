@@ -167,7 +167,7 @@
   margin-left: auto;
 }
 
-@media (max-width: 832px) {
+@media (max-width: 640px) {
   .stageWrap {
     flex: none;
     min-height: auto;
@@ -180,8 +180,20 @@
     container-type: inline-size;
   }
 
+  .stageFullscreen {
+    flex: 1 1 auto;
+    aspect-ratio: auto;
+    height: 100%;
+    container-type: size;
+  }
+
   .canvas {
     width: 100%;
     height: auto;
+  }
+
+  .canvasFullscreen {
+    width: min(100cqw, calc(100cqh * var(--desktop-ar, 1.7777778)));
+    height: min(100cqh, calc(100cqw / var(--desktop-ar, 1.7777778)));
   }
 }

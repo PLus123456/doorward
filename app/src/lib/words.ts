@@ -34,7 +34,7 @@ export function deviceStatus(device: Pick<Device, 'reachable' | 'power'>): Devic
   }
   if (device.reachable === null) {
     return {
-      label: '还没查过',
+      label: '未检测',
       tone: 'idle',
       railDotVar: 'var(--rail-idle)',
       railTextVar: 'var(--rail-fg-2)',
@@ -137,7 +137,7 @@ export function controlModeLabel(m: DeviceOverview['controlMode']): string {
 const CONSENT_LABELS: Record<DeviceOverview['consent'], string> = {
   none: '不需要',
   kvm: '需要',
-  all: '需要（包括串口和镜像）',
+  all: '需要（含串口与镜像）',
   unknown: '未知',
 };
 
@@ -150,7 +150,7 @@ const EVENT_SEVERITY_META: Record<
   { label: string; tone: Extract<StatusTone, 'idle' | 'orange' | 'red'> }
 > = {
   info: { label: '一般', tone: 'idle' },
-  warning: { label: '要留意', tone: 'orange' },
+  warning: { label: '警告', tone: 'orange' },
   critical: { label: '严重', tone: 'red' },
 };
 

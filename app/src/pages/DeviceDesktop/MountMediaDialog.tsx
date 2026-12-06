@@ -90,7 +90,7 @@ export function MountMediaDialog({
         </div>
 
         <p className={styles.note}>
-          镜像文件留在这台电脑上，对面读到哪里传到哪里，速度不快。离开远程桌面页面，镜像就卸载了。
+          镜像保存在本机，按需分段传输（速度较慢）；离开本页将自动卸载。
         </p>
       </div>
     </Dialog>

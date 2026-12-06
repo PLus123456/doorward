@@ -34,7 +34,7 @@ function resolveErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
   }
-  return '用户列表读不到，请稍后再试。';
+  return '无法获取用户列表，请稍后重试';
 }
 
 /** 用户管理页面（仅管理员可见） */
@@ -63,7 +63,7 @@ export function UsersPage() {
       await getApi().updateUser(user.id, { disabled: nextDisabled });
       void queryClient.invalidateQueries({ queryKey: ['users'] });
       toast.show({
-        message: nextDisabled ? '已停用。' : '已启用。',
+        message: nextDisabled ? '已停用' : '已启用',
         tone: 'success',
       });
     } catch (err) {
@@ -72,7 +72,7 @@ export function UsersPage() {
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '没连上服务器，这一步没有做成。请再试一次。';
+          : '无法连接服务器，操作未完成，请重试';
       toast.show({ message, tone: 'error' });
     } finally {
       setTogglingId(null);
@@ -104,9 +104,9 @@ export function UsersPage() {
       width: '110px',
       render: (u) =>
         u.totpEnabled ? (
-          <StatusBadge tone="green">已开</StatusBadge>
+          <StatusBadge tone="green">已开启</StatusBadge>
         ) : (
-          <StatusBadge tone="orange">没开</StatusBadge>
+          <StatusBadge tone="orange">未开启</StatusBadge>
         ),
     },
     {
@@ -119,7 +119,7 @@ export function UsersPage() {
             {formatTime(u.lastLoginAt)}
           </span>
         ) : (
-          <span className={styles.monoMuted}>还没登录过</span>
+          <span className={styles.monoMuted}>从未登录</span>
         ),
     },
     {
@@ -205,7 +205,7 @@ export function UsersPage() {
   } else if (!usersQuery.data || usersQuery.data.length === 0) {
     body = (
       <Panel>
-        <EmptyState message="还没有用户。" />
+        <EmptyState message="暂无用户" />
       </Panel>
     );
   } else {
@@ -220,7 +220,7 @@ export function UsersPage() {
           rowKey={(u) => u.id}
         />
         <p className={styles.roleNote}>
-          管理员什么都能做；操作员能用设备：远程桌面、串口、电源；只读只能看状态和日志。
+          权限说明：管理员拥有全部权限；操作员可使用远程桌面、串口与电源；只读仅可查看状态与日志。
         </p>
       </>
     );
@@ -230,7 +230,7 @@ export function UsersPage() {
     <div className={styles.page}>
       <PageHead
         title="用户"
-        description="能登录这台跳板机的人。"
+        description="管理可登录本跳板机的账号与权限"
         action={
           <Button
             variant="primary"

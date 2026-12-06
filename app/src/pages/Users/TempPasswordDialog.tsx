@@ -26,7 +26,7 @@ export function TempPasswordDialog({ tempPassword, onClose }: TempPasswordDialog
       }
     >
       <p className={styles.warning} role="status">
-        只显示这一次。对方第一次登录要改掉它。
+        临时密码仅显示这一次，对方首次登录后必须修改。
       </p>
       <CopyText text={tempPassword} />
     </Dialog>

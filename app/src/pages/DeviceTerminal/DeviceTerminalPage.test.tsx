@@ -139,7 +139,7 @@ describe('DeviceTerminalPage', () => {
     expect(sendKeysSpy).toHaveBeenCalledWith('f10');
 
     fireEvent.click(screen.getByRole('button', { name: '粘贴文字' }));
-    fireEvent.change(screen.getByLabelText('要发送的文字'), { target: { value: 'ls -la' } });
+    fireEvent.change(screen.getByLabelText('发送内容'), { target: { value: 'ls -la' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(typeTextSpy).toHaveBeenCalledWith('ls -la');
 
@@ -190,7 +190,7 @@ describe('DeviceTerminalPage', () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText('这台机器现在是已关机，没有输出。')).toBeInTheDocument();
+    expect(await screen.findByText('设备当前已关机，暂无输出')).toBeInTheDocument();
     expect(openTerminalSpy).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Ctrl+C' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '断开' })).toBeDisabled();

@@ -20,7 +20,7 @@ export function ErrorState({ message, onRetry, className }: ErrorStateProps) {
       <p className={styles.message}>{message}</p>
       {onRetry && (
         <Button variant="secondary" onClick={onRetry}>
-          再试一次
+          重试
         </Button>
       )}
     </div>

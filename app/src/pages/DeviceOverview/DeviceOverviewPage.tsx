@@ -94,7 +94,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '测试连接失败，请稍后再试。';
+          : '连接测试失败，请稍后重试';
       toast.show({ message, tone: 'error' });
     } finally {
       setTesting(false);
@@ -113,7 +113,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '重新读取失败，请稍后再试。';
+          : '重新获取失败，请稍后重试';
       toast.show({ message, tone: 'error' });
     } finally {
       setRefreshingOverview(false);
@@ -138,7 +138,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
     },
     {
       key: 'tls',
-      label: '到设备这一段',
+      label: '设备连接加密',
       value: detail.tls ? '已加密' : '未加密',
       tone: detail.tls ? 'default' : 'orange',
     },
@@ -156,7 +156,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
       },
       {
         key: 'consent',
-        label: '连远程桌面前要不要对面同意',
+        label: '远程桌面需现场确认',
         value: consentLabel(ov.consent),
       },
       {
@@ -175,7 +175,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
             {`${nic.kind === 'wired' ? '有线' : '无线'} · `}
             <span className={styles.mono}>{nic.mac}</span>
             {' · '}
-            {nic.ip ? <span className={styles.mono}>{nic.ip}</span> : '没有地址'}
+            {nic.ip ? <span className={styles.mono}>{nic.ip}</span> : '无 IP'}
             {nic.dhcp !== null ? ` · ${nic.dhcp ? 'DHCP' : '固定'}` : ''}
             {nic.linkUp !== null ? ` · ${nic.linkUp ? '已连接' : '未连接'}` : ''}
           </>
@@ -194,13 +194,13 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
         ? auditQuery.error.message
         : auditQuery.error instanceof Error && auditQuery.error.message
           ? auditQuery.error.message
-          : '操作记录读不到，请稍后再试。';
+          : '无法获取操作记录，请稍后重试';
       return <ErrorState message={message} onRetry={() => void auditQuery.refetch()} />;
     }
 
     const items = auditQuery.data?.items ?? [];
     if (items.length === 0) {
-      return <EmptyState message="还没有记录。" />;
+      return <EmptyState message="暂无操作记录" />;
     }
 
     return (
@@ -220,7 +220,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
   return (
     <div className={styles.page}>
       <div className={styles.topRow}>
-        <Panel title="状态" className={styles.statusPanel}>
+        <Panel title="运行状态" className={styles.statusPanel}>
           <div className={styles.statusRow}>
             <span className={styles.statusMain}>
               <span
@@ -234,10 +234,10 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
                 className={styles.checkedAt}
                 title={formatFullTime(detail.power.checkedAt)}
               >
-                {`${checkedAtAgo}${checkedAtAgo.endsWith('前') ? '' : ' '}读到的`}
+                {`${checkedAtAgo}${checkedAtAgo.endsWith('前') ? '' : ' '}更新`}
               </span>
             ) : (
-              <span className={styles.checkedAt}>还没读到过</span>
+              <span className={styles.checkedAt}>尚未检测</span>
             )}
           </div>
 
@@ -252,7 +252,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
               </span>
             </p>
           ) : (
-            <p className={styles.usageIdle}>现在没人在用</p>
+            <p className={styles.usageIdle}>当前无人使用</p>
           )}
 
           {canShowQuickActions && (isOnOrUnknown || isOffOrSleep) ? (
@@ -306,7 +306,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
                 {`上次连接 ${formatTime(detail.lastConnectedAt)}`}
               </span>
             ) : (
-              <span className={styles.lastConnected}>还没连过</span>
+              <span className={styles.lastConnected}>尚未连接过</span>
             )}
           </div>
         </Panel>
@@ -328,7 +328,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
       </div>
 
       <Panel
-        title="这台机器"
+        title="设备信息"
         action={
           isAdmin ? (
             <div className={styles.machineActions}>
@@ -354,7 +354,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
         {detail.overview === null ? (
           <div className={styles.overviewError}>
             <p className={styles.overviewErrorText}>
-              {detail.overviewError || '没读到设备详细信息。'}
+              {detail.overviewError || '未能获取设备详细信息'}
             </p>
             <Button
               variant="secondary"
@@ -362,7 +362,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
               loading={refreshingOverview}
               onClick={() => void handleRefreshOverview()}
             >
-              重新读取
+              重新获取
             </Button>
           </div>
         ) : null}

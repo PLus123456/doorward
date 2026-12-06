@@ -113,6 +113,20 @@ export function formatDuration(ms: number): string {
   return `${hours} 小时 ${mins} 分钟`;
 }
 
+/** 格式化锁定/限速倒计时：不足 1 分钟显示「N 秒」，否则显示「M 分 S 秒」 */
+export function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.ceil(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  if (mins === 0) {
+    return `${secs} 秒`;
+  }
+  if (secs === 0) {
+    return `${mins} 分钟`;
+  }
+  return `${mins} 分 ${secs} 秒`;
+}
+
 /** 字节大小：KB / MB / GB，保留一位小数 */
 export function formatBytes(bytes: number): string {
   const safe = Number.isFinite(bytes) ? Math.max(0, bytes) : 0;

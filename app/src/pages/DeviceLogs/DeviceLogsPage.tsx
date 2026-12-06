@@ -44,7 +44,7 @@ function resolveErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message) {
     return error.message;
   }
-  return '日志读不到，请稍后再试。';
+  return '无法获取日志，请稍后重试';
 }
 
 const EVENT_COLUMNS: TableColumn<AmtEvent>[] = [
@@ -94,7 +94,7 @@ const AMT_AUDIT_COLUMNS: TableColumn<AmtAuditRecord>[] = [
   },
   {
     key: 'initiator',
-    header: '谁',
+    header: '操作者',
     width: '110px',
     render: (row) => row.initiator || '—',
   },
@@ -175,7 +175,7 @@ function DeviceLogsContent({ detail }: { detail: DeviceDetail }) {
     if (!data || data.items.length === 0) {
       body = (
         <Panel>
-          <EmptyState message="还没有日志。" />
+          <EmptyState message="暂无日志" />
         </Panel>
       );
     } else {
@@ -202,7 +202,7 @@ function DeviceLogsContent({ detail }: { detail: DeviceDetail }) {
     if (!data || data.items.length === 0) {
       body = (
         <Panel>
-          <EmptyState message="还没有日志。" />
+          <EmptyState message="暂无日志" />
         </Panel>
       );
     } else {
@@ -241,7 +241,7 @@ function DeviceLogsContent({ detail }: { detail: DeviceDetail }) {
       </div>
 
       <p className={styles.hint}>
-        这是 AMT 自己记的日志。跳板机上谁做了什么，看左边的操作记录。
+        以下为 AMT 固件自身记录的日志；跳板机审计记录请前往左侧「操作记录」查看。
       </p>
 
       {body}

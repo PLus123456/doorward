@@ -15,7 +15,7 @@ function DeviceAdvancedPanelContent({ detail }: { detail: DeviceDetail }) {
     return (
       <Panel>
         <EmptyState
-          message="没有这个高级设置项。"
+          message="找不到该高级设置项"
           action={
             <Button variant="secondary" to={backTo}>
               返回高级

@@ -26,7 +26,7 @@ export function DevicesRedirectPage() {
       ? error.message
       : error instanceof Error && error.message
         ? error.message
-        : '设备清单读不到，请稍后再试。';
+        : '无法获取设备列表，请稍后重试';
     return (
       <Panel>
         <ErrorState message={message} onRetry={() => void refetch()} />
@@ -40,8 +40,8 @@ export function DevicesRedirectPage() {
       <>
         <Panel>
           <EmptyState
-            message="还没有设备。"
-            detail={isAdmin ? undefined : '让管理员先添加设备。'}
+            message="暂无设备"
+            detail={isAdmin ? undefined : '请联系管理员添加设备'}
             action={
               isAdmin ? (
                 <Button variant="primary" icon="plus" onClick={() => setAddOpen(true)}>

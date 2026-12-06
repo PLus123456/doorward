@@ -98,7 +98,7 @@ export function PowerConfirmDialog({
       {meta.danger ? (
         <>
           <p className={styles.dangerText}>
-            机器会立刻断电或重启，没保存的内容会丢。
+            设备会立即断电或重启，未保存的数据将会丢失。
           </p>
           <label className={styles.ackRow}>
             <input
@@ -107,7 +107,7 @@ export function PowerConfirmDialog({
               checked={acknowledged}
               onChange={(e) => setAcknowledged(e.target.checked)}
             />
-            我知道
+            我了解风险，确认执行
           </label>
         </>
       ) : null}

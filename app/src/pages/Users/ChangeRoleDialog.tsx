@@ -48,7 +48,7 @@ export function ChangeRoleDialog({ open, onClose, user }: ChangeRoleDialogProps)
     try {
       await getApi().updateUser(user.id, { role });
       void queryClient.invalidateQueries({ queryKey: ['users'] });
-      toast.show({ message: '已保存。', tone: 'success' });
+      toast.show({ message: '已保存', tone: 'success' });
       setSubmitting(false);
       onClose();
     } catch (err) {
@@ -58,7 +58,7 @@ export function ChangeRoleDialog({ open, onClose, user }: ChangeRoleDialogProps)
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '保存失败，请稍后再试。';
+          : '无法连接服务器，保存未完成，请重试';
       toast.show({ message, tone: 'error' });
     }
   }

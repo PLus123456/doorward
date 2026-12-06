@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { getApi } from '../api';
 import { isApiError, setReauthHandler } from '../api/client';
+import { formatCountdown } from '../lib/format';
 import { Button, Dialog, Field } from '../ui';
 import styles from './ReauthDialog.module.css';
 
@@ -105,11 +106,11 @@ export function ReauthDialog() {
           return;
         }
         if (err.error === 'bad_credentials') {
-          setErrorMessage('用户名或密码不对。');
+          setErrorMessage('密码错误');
           return;
         }
         if (err.error === 'bad_code') {
-          setErrorMessage('验证码不对。');
+          setErrorMessage('验证码错误');
           return;
         }
         if (err.status === 429 || err.error === 'locked' || err.error === 'rate_limited') {
@@ -126,22 +127,22 @@ export function ReauthDialog() {
         setErrorMessage(err.message);
         return;
       }
-      setErrorMessage('没连上服务器，这一步没有做成。请再试一次。');
+      setErrorMessage('无法连接服务器，请重试');
     }
   }
 
   const displayedError =
     lockSeconds > 0
       ? lockKind === 'locked'
-        ? `输错太多次，${Math.floor(lockSeconds / 60)} 分 ${lockSeconds % 60} 秒后再试。`
-        : `${rateLimitMessage || '请求太频繁'}（${Math.floor(lockSeconds / 60)} 分 ${lockSeconds % 60} 秒后再试）`
+        ? `输错次数过多，${formatCountdown(lockSeconds)}后再试`
+        : `${rateLimitMessage ? rateLimitMessage.replace(/[。.]$/, '') : '请求太频繁'}，${formatCountdown(lockSeconds)}后再试`
       : errorMessage;
 
   return (
     <Dialog
       open={open}
       onClose={handleClose}
-      title="这一步要再验证一次身份"
+      title="请重新验证身份"
       maxWidth={420}
       closeOnOverlayClick={!submitting}
       closeOnEscape={!submitting}
@@ -176,11 +177,12 @@ export function ReauthDialog() {
         />
 
         <Field
-          label="六位验证码"
+          label="6 位验证码"
           type="text"
           inputMode="numeric"
           autoComplete="one-time-code"
           maxLength={6}
+          placeholder="输入验证器里的 6 位数字"
           mono
           value={code}
           onChange={(e) => {

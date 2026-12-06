@@ -72,7 +72,7 @@ export function AccountSettingsPage() {
     if (passwordSubmitting) return;
 
     if (nextPassword !== confirmPassword) {
-      setConfirmError('两次输入的新密码不一致。');
+      setConfirmError('两次输入的新密码不一致');
       return;
     }
 
@@ -93,12 +93,12 @@ export function AccountSettingsPage() {
       setPasswordSubmitting(false);
       void queryClient.invalidateQueries({ queryKey: MY_SESSIONS_QUERY_KEY });
       toast.show({
-        message: '密码改了。其他地方的登录都已退出。',
+        message: '密码已修改，其他设备上的登录均已退出',
         tone: 'success',
       });
     } catch (err) {
       setPasswordSubmitting(false);
-      setPasswordError(resolveErrorMessage(err, '改密码失败，请再试一次。'));
+      setPasswordError(resolveErrorMessage(err, '修改密码失败，请重试'));
     }
   }
 
@@ -111,7 +111,7 @@ export function AccountSettingsPage() {
       await queryClient.invalidateQueries({ queryKey: MY_SESSIONS_QUERY_KEY });
     } catch (err) {
       toast.show({
-        message: resolveErrorMessage(err, '退出设备失败，请再试一次。'),
+        message: resolveErrorMessage(err, '退出该设备失败，请重试'),
         tone: 'error',
       });
     } finally {
@@ -121,7 +121,7 @@ export function AccountSettingsPage() {
 
   const sessionHint = session ? (
     <span className={styles.sessionMeta} title={formatFullTime(session.expiresAt)}>
-      {`${Math.round(session.idleTimeoutSec / 60)} 分钟不操作自动退出 · 这次登录 ${formatTime(session.expiresAt)} 到期`}
+      {`${Math.round(session.idleTimeoutSec / 60)} 分钟无操作自动退出 · 本次登录将于 ${formatTime(session.expiresAt)} 到期`}
     </span>
   ) : undefined;
 
@@ -133,7 +133,7 @@ export function AccountSettingsPage() {
     if (sessionsQuery.error) {
       return (
         <ErrorState
-          message={resolveErrorMessage(sessionsQuery.error, '登录中的设备读不到，请再试一次。')}
+          message={resolveErrorMessage(sessionsQuery.error, '无法获取已登录设备，请重试')}
           onRetry={() => void sessionsQuery.refetch()}
         />
       );
@@ -141,7 +141,7 @@ export function AccountSettingsPage() {
 
     const list = sessionsQuery.data ?? [];
     if (list.length === 0) {
-      return <EmptyState message="没有登录中的设备。" />;
+      return <EmptyState message="暂无已登录设备" />;
     }
 
     return (
@@ -157,7 +157,7 @@ export function AccountSettingsPage() {
             </span>
             <div className={styles.sessionAction}>
               {item.current ? (
-                <StatusBadge tone="accent">这一个</StatusBadge>
+                <StatusBadge tone="accent">当前设备</StatusBadge>
               ) : (
                 <Button
                   variant="secondary"
@@ -177,7 +177,7 @@ export function AccountSettingsPage() {
 
   return (
     <SettingsLayout activeTab="account">
-      <Panel title="密码">
+      <Panel title="修改密码">
         <form className={styles.passwordForm} onSubmit={handlePasswordSubmit} noValidate>
           <div className={styles.passwordGrid}>
             <Field
@@ -196,7 +196,7 @@ export function AccountSettingsPage() {
               label="新密码"
               type="password"
               autoComplete="new-password"
-              hint="至少 10 位，不能和用户名一样。"
+              hint="至少 10 位，不能与用户名相同"
               value={nextPassword}
               onChange={(e) => {
                 const value = e.target.value;
@@ -210,7 +210,7 @@ export function AccountSettingsPage() {
             />
 
             <Field
-              label="再输一次"
+              label="确认新密码"
               type="password"
               autoComplete="new-password"
               error={confirmError}
@@ -235,7 +235,7 @@ export function AccountSettingsPage() {
 
           <div className={styles.formActions}>
             <Button variant="secondary" type="submit" loading={passwordSubmitting}>
-              改密码
+              修改密码
             </Button>
           </div>
         </form>
@@ -248,10 +248,10 @@ export function AccountSettingsPage() {
           <div className={styles.totpRow}>
             <div className={styles.totpInfo}>
               <StatusBadge tone={totpEnabled ? 'green' : 'orange'}>
-                {totpEnabled ? '已开' : '没开'}
+                {totpEnabled ? '已开启' : '未开启'}
               </StatusBadge>
               <span className={styles.totpDesc}>
-                登录时除了密码，还要验证器里的六位数字。
+                登录时除密码外，还需输入验证器 6 位验证码
               </span>
             </div>
             {totpEnabled ? (
@@ -267,7 +267,7 @@ export function AccountSettingsPage() {
         )}
       </Panel>
 
-      <Panel title="登录中的设备" action={sessionHint}>
+      <Panel title="已登录设备" action={sessionHint}>
         {renderSessionsContent()}
       </Panel>
 

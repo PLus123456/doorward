@@ -11,7 +11,7 @@ function DeviceAdvancedContent({ detail }: { detail: DeviceDetail }) {
   return (
     <div className={styles.page}>
       <p className={styles.notice}>
-        这里是原版界面，改的是 AMT 自己的配置。改错了可能连不上这台机器。
+        以下为原版管理界面，直接修改 AMT 底层配置；误改可能导致无法连接该设备。
       </p>
 
       {ADVANCED_PANEL_GROUPS.map((group) => (

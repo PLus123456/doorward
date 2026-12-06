@@ -50,7 +50,7 @@ export function DeleteUserDialog({ open, onClose, user }: DeleteUserDialogProps)
     try {
       await getApi().deleteUser(user.id);
       void queryClient.invalidateQueries({ queryKey: ['users'] });
-      toast.show({ message: '已删除用户。', tone: 'success' });
+      toast.show({ message: '用户已删除', tone: 'success' });
       setSubmitting(false);
       onClose();
     } catch (err) {
@@ -60,7 +60,7 @@ export function DeleteUserDialog({ open, onClose, user }: DeleteUserDialogProps)
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '删除用户失败，请稍后再试。';
+          : '删除用户失败，请稍后重试';
       toast.show({ message, tone: 'error' });
     }
   }
@@ -97,7 +97,7 @@ export function DeleteUserDialog({ open, onClose, user }: DeleteUserDialogProps)
     >
       <form className={styles.form} onSubmit={handleSubmit} noValidate>
         <p className={styles.desc}>
-          删除后，这个用户再也不能登录。请输入用户名确认。
+          删除后该账号将无法登录，且不可恢复。请输入用户名确认。
         </p>
         <Field
           label="输入用户名"

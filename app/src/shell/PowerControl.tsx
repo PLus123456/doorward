@@ -56,7 +56,7 @@ export function PowerControl({
   if (!loadingActions && metas.length === 0) {
     items.push({
       key: 'none',
-      label: '当前没有可用的电源动作',
+      label: '当前无可用电源操作',
       disabled: true,
       onSelect: () => undefined,
     });
@@ -68,7 +68,7 @@ export function PowerControl({
         width={320}
         align="right"
         ariaLabel="电源"
-        header={`现在：${deviceStatus(device).label}`}
+        header={`当前状态：${deviceStatus(device).label}`}
         loading={loadingActions}
         label="电源"
         className={styles.wrap}

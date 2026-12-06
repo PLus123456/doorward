@@ -148,7 +148,7 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
       });
     } catch (err) {
       const message =
-        err instanceof Error && err.message ? err.message : '无法启动远程桌面连接。';
+        err instanceof Error && err.message ? err.message : '无法启动远程桌面';
       setSession(null);
       setLinkState('closed');
       setCloseInfo({ reason: 'error', message });
@@ -262,7 +262,7 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
       }
     } catch (err) {
       const message =
-        err instanceof Error && err.message ? err.message : '截图保存失败。';
+        err instanceof Error && err.message ? err.message : '截图保存失败';
       toast.show({ tone: 'error', message });
     }
   };
@@ -280,7 +280,7 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
       });
     } catch (err) {
       const message =
-        err instanceof Error && err.message ? err.message : '挂载镜像失败。';
+        err instanceof Error && err.message ? err.message : '挂载镜像失败';
       toast.show({ tone: 'error', message });
       setMediaState(null);
       return;
@@ -298,7 +298,7 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
         if (info && info.reason !== 'user') {
           toast.show({
             tone: 'error',
-            message: info.message || '镜像挂载已断开。',
+            message: info.message || '镜像连接已断开',
           });
         }
       }
@@ -425,7 +425,7 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
           {linkState === null && isPowerOffLike && (
             <div className={styles.stateOverlay}>
               <p className={styles.stateText}>
-                {`这台机器现在是${powerStateLabel(detail.power.state)}，没有画面。`}
+                {`设备当前${powerStateLabel(detail.power.state)}，暂无画面`}
               </p>
               <div className={styles.stateActions}>
                 {canPowerOn ? (
@@ -468,7 +468,7 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
           {linkState === 'consent' && (
             <div className={styles.stateOverlay}>
               <p className={styles.stateText}>
-                对面的屏幕上显示了 6 位数字，输入它才能继续。
+                请输入对方屏幕上显示的 6 位确认码
               </p>
               <form
                 className={styles.consentForm}
@@ -478,8 +478,8 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
-                  aria-label="6 位数字"
-                  placeholder="6 位数字"
+                  aria-label="6 位确认码"
+                  placeholder="6 位确认码"
                   className={styles.consentInput}
                   value={consentCode}
                   onChange={(e) => setConsentCode(e.target.value)}
@@ -508,8 +508,8 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
             <div className={styles.stateOverlay}>
               <p className={styles.stateText}>
                 {closeInfo?.reason === 'user'
-                  ? '已断开。'
-                  : closeInfo?.message || sdkError || '连接已断开。'}
+                  ? '已断开连接'
+                  : closeInfo?.message || sdkError || '连接已断开'}
               </p>
               <div className={styles.stateActions}>
                 <Button
@@ -587,7 +587,7 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
               direction="up"
               align="left"
               width={160}
-              label={`镜像已挂载 · 读了 ${mediaReads} 次`}
+              label={`镜像已挂载 · 已读 ${mediaReads} 次`}
               ariaLabel="镜像已挂载"
               triggerProps={{
                 variant: 'ghost',

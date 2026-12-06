@@ -121,7 +121,7 @@ export function SecuritySettingsPage() {
       const raw = form[key].trim();
       const parsed = Number(raw);
       if (raw === '' || !Number.isFinite(parsed)) {
-        nextFieldErrors[key] = '请输入数字。';
+        nextFieldErrors[key] = '请输入有效数字';
       }
     }
 
@@ -155,30 +155,30 @@ export function SecuritySettingsPage() {
 
       const hints: Partial<Record<SettingsFieldKey, string>> = {};
       if (saved.idleTimeoutMin !== submitted.idleTimeoutMin) {
-        hints.idleTimeoutMin = `保存后是 ${saved.idleTimeoutMin}`;
+        hints.idleTimeoutMin = `保存后已调整为 ${saved.idleTimeoutMin}`;
       }
       if (saved.maxSessionHours !== submitted.maxSessionHours) {
-        hints.maxSessionHours = `保存后是 ${saved.maxSessionHours}`;
+        hints.maxSessionHours = `保存后已调整为 ${saved.maxSessionHours}`;
       }
       if (saved.maxLoginFailures !== submitted.maxLoginFailures) {
-        hints.maxLoginFailures = `保存后是 ${saved.maxLoginFailures}`;
+        hints.maxLoginFailures = `保存后已调整为 ${saved.maxLoginFailures}`;
       }
       if (saved.lockoutMin !== submitted.lockoutMin) {
-        hints.lockoutMin = `保存后是 ${saved.lockoutMin}`;
+        hints.lockoutMin = `保存后已调整为 ${saved.lockoutMin}`;
       }
       if (saved.requireTotp !== submitted.requireTotp) {
-        hints.requireTotp = `保存后是 ${saved.requireTotp ? '开' : '关'}`;
+        hints.requireTotp = `保存后已调整为 ${saved.requireTotp ? '开' : '关'}`;
       }
       if (saved.defaultDesktopQuality !== submitted.defaultDesktopQuality) {
-        hints.defaultDesktopQuality = `保存后是 ${qualityLabel(saved.defaultDesktopQuality)}`;
+        hints.defaultDesktopQuality = `保存后已调整为 ${qualityLabel(saved.defaultDesktopQuality)}`;
       }
       if (saved.notifyWebhookUrl !== submitted.notifyWebhookUrl) {
-        hints.notifyWebhookUrl = `保存后是 ${saved.notifyWebhookUrl || '空'}`;
+        hints.notifyWebhookUrl = `保存后已调整为 ${saved.notifyWebhookUrl || '空'}`;
       }
 
       setAdjustedHints(hints);
       setSubmitting(false);
-      toast.show({ message: '已保存。', tone: 'success' });
+      toast.show({ message: '已保存', tone: 'success' });
     } catch (err) {
       setSubmitting(false);
       if (isReauthCancelledError(err)) return;
@@ -197,7 +197,7 @@ export function SecuritySettingsPage() {
           setFormError(err.message);
         }
       } else {
-        setFormError(resolveErrorMessage(err, '保存设置失败，请再试一次。'));
+        setFormError(resolveErrorMessage(err, '保存设置失败，请重试'));
       }
     }
   }
@@ -211,7 +211,7 @@ export function SecuritySettingsPage() {
       toast.show({ message: res.message, tone: res.ok ? 'success' : 'error' });
     } catch (err) {
       toast.show({
-        message: resolveErrorMessage(err, '发送测试通知失败，请再试一次。'),
+        message: resolveErrorMessage(err, '发送测试通知失败，请重试'),
         tone: 'error',
       });
     } finally {
@@ -227,7 +227,7 @@ export function SecuritySettingsPage() {
     if (settingsQuery.error && !settingsQuery.data) {
       return (
         <ErrorState
-          message={resolveErrorMessage(settingsQuery.error, '安全设置读不到，请再试一次。')}
+          message={resolveErrorMessage(settingsQuery.error, '无法获取安全设置，请重试')}
           onRetry={() => void settingsQuery.refetch()}
         />
       );
@@ -241,7 +241,7 @@ export function SecuritySettingsPage() {
       <form className={styles.form} onSubmit={handleSubmit} noValidate>
         <div className={styles.numberGrid}>
           <Field
-            label="无操作多久自动退出（分钟）"
+            label="闲置自动退出（分钟）"
             type="number"
             value={form.idleTimeoutMin}
             hint={adjustedHints.idleTimeoutMin}
@@ -254,7 +254,7 @@ export function SecuritySettingsPage() {
           />
 
           <Field
-            label="一次登录最长多久（小时）"
+            label="单次登录最长有效（小时）"
             type="number"
             value={form.maxSessionHours}
             hint={adjustedHints.maxSessionHours}
@@ -267,7 +267,7 @@ export function SecuritySettingsPage() {
           />
 
           <Field
-            label="连续输错几次锁定"
+            label="连续输错锁定次数"
             type="number"
             value={form.maxLoginFailures}
             hint={adjustedHints.maxLoginFailures}
@@ -280,7 +280,7 @@ export function SecuritySettingsPage() {
           />
 
           <Field
-            label="锁定多久（分钟）"
+            label="锁定时长（分钟）"
             type="number"
             value={form.lockoutMin}
             hint={adjustedHints.lockoutMin}
@@ -295,7 +295,7 @@ export function SecuritySettingsPage() {
 
         <div className={styles.switchBlock}>
           <Switch
-            label="强制两步验证"
+            label="全员强制两步验证"
             checked={form.requireTotp}
             onChange={(checked) => {
               updateDraft({ requireTotp: checked });
@@ -333,7 +333,7 @@ export function SecuritySettingsPage() {
         <div className={styles.webhookRow}>
           <Field
             className={styles.webhookField}
-            label="通知地址"
+            label="告警通知地址（Webhook）"
             type="url"
             mono
             value={form.notifyWebhookUrl}
@@ -352,7 +352,7 @@ export function SecuritySettingsPage() {
             disabled={submitting}
             onClick={() => void handleTestWebhook()}
           >
-            发一条测试
+            发送测试
           </Button>
         </div>
 

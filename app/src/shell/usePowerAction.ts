@@ -72,7 +72,7 @@ function startPowerPoll(
     if (task.cancelled || activePolls.get(device.id) !== task) return;
     cancelDevicePoll(device.id, task);
     toast.show({
-      message: `30 秒了，${device.name} 还是${deviceStatus(latest).label}，没有变。`,
+      message: `已等待 30 秒，${device.name} 仍为${deviceStatus(latest).label}`,
       tone: 'error',
     });
   };
@@ -95,7 +95,7 @@ function startPowerPoll(
         cancelDevicePoll(device.id, task);
         void queryClient.invalidateQueries({ queryKey: ['audit', 'recent', device.id] });
         toast.show({
-          message: `${device.name} 现在是${deviceStatus(fresh).label}。`,
+          message: `${device.name} 已变为${deviceStatus(fresh).label}`,
           tone: 'success',
         });
         return;
@@ -146,13 +146,13 @@ export function usePowerAction(): UsePowerActionResult {
           ? err.message
           : err instanceof Error && err.message
             ? err.message
-            : '电源命令发送失败，请稍后再试。';
+            : '无法发送电源指令，请稍后重试';
         toast.show({ message, tone: 'error' });
         return false;
       }
 
       void queryClient.invalidateQueries({ queryKey: ['audit', 'recent', device.id] });
-      toast.show({ message: '命令已发出，正在等状态变化。', tone: 'info' });
+      toast.show({ message: '指令已发送，等待状态更新…', tone: 'info' });
       startPowerPoll(device, queryClient, toast);
       return true;
     },

@@ -136,10 +136,10 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
       totpSubmittingRef.current = false;
       setTotpSubmitting(false);
       if (isApiError(err)) {
-        setTotpError(err.error === 'bad_code' ? '验证码不对。' : err.message);
+        setTotpError(err.error === 'bad_code' ? '验证码错误' : err.message);
       } else {
         setTotpError(
-          err instanceof Error && err.message ? err.message : '开启两步验证失败，请再试一次。',
+          err instanceof Error && err.message ? err.message : '开启两步验证失败，请重试',
         );
       }
     }
@@ -193,7 +193,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
       if (isApiError(err)) {
         setFinishError(err.message);
       } else {
-        setFinishError('刷新会话失败，请再试一次。');
+        setFinishError('刷新会话失败，请重试');
       }
     }
   }
@@ -220,7 +220,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
       >
         <div className={styles.stack}>
           <div role="status" className={styles.warningBanner}>
-            恢复码离开这个页面就再也看不到了。
+            恢复码仅显示这一次，关闭后无法再次查看
           </div>
 
           <ul className={styles.codesGrid}>
@@ -247,7 +247,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
               checked={savedConfirmed}
               onChange={(e) => setSavedConfirmed(e.target.checked)}
             />
-            <span>我已经把恢复码存好了</span>
+            <span>我已妥善保存恢复码</span>
           </label>
 
           {finishError ? (
@@ -292,7 +292,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
           message={
             isApiError(setupQuery.error)
               ? setupQuery.error.message
-              : '获取两步验证配置失败，请再试一次。'
+              : '获取两步验证配置失败，请重试'
           }
           onRetry={() => void setupQuery.refetch()}
         />
@@ -306,7 +306,8 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
           <CopyText text={setupQuery.data.secret} />
 
           <Field
-            label="验证器里的六位数字"
+            label="6 位验证码"
+            placeholder="输入验证器里的 6 位数字"
             type="text"
             inputMode="numeric"
             autoComplete="one-time-code"
@@ -369,7 +370,7 @@ export function DisableTotpDialog({ open, onClose }: TotpDialogProps) {
       } catch {
         void queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
       }
-      toast.show({ message: '已关闭两步验证。', tone: 'success' });
+      toast.show({ message: '已关闭两步验证', tone: 'success' });
       setSubmitting(false);
       onClose();
     } catch (err) {
@@ -379,7 +380,7 @@ export function DisableTotpDialog({ open, onClose }: TotpDialogProps) {
         setError(err.message);
       } else {
         setError(
-          err instanceof Error && err.message ? err.message : '关闭两步验证失败，请再试一次。',
+          err instanceof Error && err.message ? err.message : '关闭两步验证失败，请重试',
         );
       }
     }

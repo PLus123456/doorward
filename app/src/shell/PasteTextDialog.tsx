@@ -58,8 +58,8 @@ export function PasteTextDialog({
     >
       <Field
         as="textarea"
-        label="要发送的文字"
-        hint="会当作键盘一个字一个字敲过去，只支持英文字符。"
+        label="发送内容"
+        hint="将模拟键盘逐字输入，仅支持英文与符号"
         value={text}
         onChange={(e) => setText(e.target.value)}
       />

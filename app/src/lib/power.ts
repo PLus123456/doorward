@@ -14,12 +14,12 @@ export interface PowerActionMeta {
 /** 电源动作表，顺序严格与 UI-SPEC 第 6.2 节一致 */
 export const POWER_ACTIONS: readonly PowerActionMeta[] = [
   { action: 'on', label: '开机', danger: false, group: 'basic' },
-  { action: 'reset', label: '重启', hint: '复位，不通知系统', danger: true, group: 'basic' },
-  { action: 'off-soft', label: '正常关机', hint: '让系统自己关', danger: false, group: 'basic' },
+  { action: 'reset', label: '重启', hint: '强制复位，不经过系统', danger: true, group: 'basic' },
+  { action: 'off-soft', label: '正常关机', hint: '通知系统安全关机', danger: false, group: 'basic' },
   {
     action: 'off-hard',
     label: '强制断电',
-    hint: '等于长按电源键',
+    hint: '直接断电，等同长按电源键',
     danger: true,
     isRed: true,
     group: 'basic',
@@ -27,11 +27,11 @@ export const POWER_ACTIONS: readonly PowerActionMeta[] = [
   { action: 'cycle', label: '断电再开机', danger: true, group: 'basic' },
   { action: 'sleep', label: '睡眠', danger: false, group: 'basic' },
   { action: 'hibernate', label: '休眠', danger: false, group: 'basic' },
-  { action: 'on-bios', label: '开机并进入 BIOS 设置', danger: false, group: 'boot' },
-  { action: 'reset-bios', label: '重启并进入 BIOS 设置', danger: true, group: 'boot' },
+  { action: 'on-bios', label: '开机并进入 BIOS', danger: false, group: 'boot' },
+  { action: 'reset-bios', label: '重启并进入 BIOS', danger: true, group: 'boot' },
   { action: 'reset-pxe', label: '重启并从网络启动', danger: true, group: 'boot' },
-  { action: 'reset-ider-cd', label: '重启并从光盘镜像启动', danger: true, group: 'boot' },
-  { action: 'reset-ider-floppy', label: '重启并从软盘镜像启动', danger: true, group: 'boot' },
+  { action: 'reset-ider-cd', label: '重启并从光盘启动', danger: true, group: 'boot' },
+  { action: 'reset-ider-floppy', label: '重启并从软盘启动', danger: true, group: 'boot' },
 ] as const;
 
 const POWER_ACTION_MAP = new Map<PowerAction, PowerActionMeta>(

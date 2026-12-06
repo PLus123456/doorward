@@ -31,7 +31,7 @@ export function RequireAuth({ allowSetup = false, children }: RequireAuthProps) 
       ? error.message
       : error instanceof Error && error.message
         ? error.message
-        : '会话信息读不到，请稍后再试。';
+        : '无法获取登录状态，请重试';
     return (
       <div className={styles.center}>
         <ErrorState message={message} onRetry={() => void refetch()} />

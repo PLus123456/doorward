@@ -86,7 +86,7 @@ function TerminalStage({ detail, onNoteChange }: TerminalStageProps) {
       });
     } catch (err) {
       const message =
-        err instanceof Error && err.message ? err.message : '无法启动串口终端连接。';
+        err instanceof Error && err.message ? err.message : '无法启动串口终端';
       setSession(null);
       setLinkState('closed');
       setCloseInfo({ reason: 'error', message });
@@ -182,7 +182,7 @@ function TerminalStage({ detail, onNoteChange }: TerminalStageProps) {
           {linkState === null && isPowerOffLike && (
             <div className={styles.stateOverlay}>
               <p className={styles.stateText}>
-                {`这台机器现在是${powerStateLabel(detail.power.state)}，没有输出。`}
+                {`设备当前${powerStateLabel(detail.power.state)}，暂无输出`}
               </p>
               <div className={styles.stateActions}>
                 {canPowerOn ? (
@@ -226,8 +226,8 @@ function TerminalStage({ detail, onNoteChange }: TerminalStageProps) {
             <div className={styles.stateOverlay}>
               <p className={styles.stateText}>
                 {closeInfo?.reason === 'user'
-                  ? '已断开。'
-                  : closeInfo?.message || sdkError || '连接已断开。'}
+                  ? '已断开连接'
+                  : closeInfo?.message || sdkError || '连接已断开'}
               </p>
               <div className={styles.stateActions}>
                 <Button

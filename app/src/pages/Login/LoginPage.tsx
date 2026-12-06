@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { getApi } from '../../api';
 import { isApiError } from '../../api/client';
+import { formatCountdown } from '../../lib/format';
 import { SESSION_QUERY_KEY, safeFromPath, useSession } from '../../shell/session';
 import { Button, Field, Icon } from '../../ui';
 import styles from './LoginPage.module.css';
@@ -58,11 +59,11 @@ export function LoginPage() {
   function applyAuthError(err: unknown) {
     if (isApiError(err)) {
       if (err.error === 'bad_credentials') {
-        setErrorMessage('用户名或密码不对。');
+        setErrorMessage('用户名或密码错误');
         return;
       }
       if (err.error === 'bad_code') {
-        setErrorMessage('验证码不对。');
+        setErrorMessage('验证码错误');
         return;
       }
       if (err.status === 429 || err.error === 'locked' || err.error === 'rate_limited') {
@@ -79,7 +80,7 @@ export function LoginPage() {
       setErrorMessage(err.message);
       return;
     }
-    setErrorMessage(err instanceof Error && err.message ? err.message : '登录出错，请稍后再试。');
+    setErrorMessage(err instanceof Error && err.message ? err.message : '无法连接服务器，请稍后重试');
   }
 
   async function completeLogin() {
@@ -170,8 +171,8 @@ export function LoginPage() {
   const displayedError =
     lockSeconds > 0
       ? lockKind === 'locked'
-        ? `输错太多次，${Math.floor(lockSeconds / 60)} 分 ${lockSeconds % 60} 秒后再试。`
-        : `${rateLimitMessage || '请求太频繁'}（${Math.floor(lockSeconds / 60)} 分 ${lockSeconds % 60} 秒后再试）`
+        ? `输错次数过多，${formatCountdown(lockSeconds)}后再试`
+        : `${rateLimitMessage ? rateLimitMessage.replace(/[。.]$/, '') : '请求太频繁'}，${formatCountdown(lockSeconds)}后再试`
       : errorMessage;
 
   return (
@@ -198,13 +199,13 @@ export function LoginPage() {
             className={step === 'totp' ? styles.stepActive : styles.stepIdle}
           >
             <span className={styles.stepNum}>2</span>
-            六位验证码
+            验证码
           </li>
         </ol>
 
         {isExpired ? (
           <div role="status" className={styles.expiredBanner}>
-            登录过期了，请重新登录。
+            登录已过期，请重新登录
           </div>
         ) : null}
 
@@ -216,6 +217,7 @@ export function LoginPage() {
               label="用户名"
               type="text"
               autoComplete="username"
+              placeholder="请输入用户名"
               value={username}
               onChange={(e) => {
                 setUsername(e.target.value);
@@ -227,7 +229,7 @@ export function LoginPage() {
               label="密码"
               type="password"
               autoComplete="current-password"
-              placeholder="输入密码"
+              placeholder="请输入密码"
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
@@ -257,11 +259,12 @@ export function LoginPage() {
 
             {totpMode === 'code' ? (
               <Field
-                label="验证器里的六位数字"
+                label="6 位验证码"
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 maxLength={6}
+                placeholder="输入验证器里的 6 位数字"
                 mono
                 value={code}
                 onChange={handleCodeChange}
@@ -271,6 +274,7 @@ export function LoginPage() {
                 label="恢复码"
                 type="text"
                 autoComplete="off"
+                placeholder="请输入恢复码"
                 mono
                 value={recoveryCode}
                 onChange={(e) => {
@@ -337,7 +341,7 @@ export function LoginPage() {
 
         <div className={styles.footerNote}>
           <Icon name="lock" />
-          <span>每次登录，成功还是失败，都会记下来。</span>
+          <span>每次登录（无论成败）都会记录</span>
         </div>
       </div>
     </div>

@@ -24,7 +24,10 @@ export type IconName =
   | 'more'
   | 'refresh'
   | 'copy'
-  | 'download';
+  | 'download'
+  | 'sidebar'
+  | 'menu'
+  | 'close';
 
 export interface IconProps {
   name: IconName;
@@ -114,6 +117,14 @@ const ICONS: Record<IconName, ReactNode> = {
     </>
   ),
   download: <path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10" />,
+  sidebar: (
+    <>
+      <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+      <path d="M6 2.5v11" />
+    </>
+  ),
+  menu: <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />,
+  close: <path d="M4 4l8 8M12 4l-8 8" />,
 };
 
 /** 通用 16×16 线条图标 */

@@ -8,6 +8,18 @@
   background: var(--well);
 }
 
+@media (max-width: 640px) {
+  .tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 .tab {
   display: flex;
   align-items: center;

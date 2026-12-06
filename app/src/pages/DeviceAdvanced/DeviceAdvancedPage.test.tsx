@@ -84,7 +84,7 @@ describe('DeviceAdvanced', () => {
     expect(findAdvancedPanel('8')).toEqual({
       panel: 8,
       name: '网络设置',
-      description: '有线、无线网卡的地址',
+      description: '有线与无线网卡配置',
     });
     expect(findAdvancedPanel('12')?.name).toBe('WS-Man 浏览器');
     expect(findAdvancedPanel('08')).toBeUndefined();
@@ -97,7 +97,7 @@ describe('DeviceAdvanced', () => {
 
     expect(
       await screen.findByText(
-        '这里是原版界面，改的是 AMT 自己的配置。改错了可能连不上这台机器。',
+        '以下为原版管理界面，直接修改 AMT 底层配置；误改可能导致无法连接该设备。',
       ),
     ).toBeInTheDocument();
 
@@ -145,7 +145,7 @@ describe('DeviceAdvanced', () => {
   it('子页找不到合法 panel 号时显示空状态和返回按钮', async () => {
     renderAdvancedRoute('/devices/dev-lab/advanced/999');
 
-    expect(await screen.findByText('没有这个高级设置项。')).toBeInTheDocument();
+    expect(await screen.findByText('找不到该高级设置项')).toBeInTheDocument();
     const backBtn = screen.getByRole('link', { name: '返回高级' });
     expect(backBtn).toHaveAttribute('href', '/devices/dev-lab/advanced');
   });

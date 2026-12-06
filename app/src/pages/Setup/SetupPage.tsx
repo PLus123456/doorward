@@ -140,7 +140,7 @@ export function SetupPage() {
     }
     const message = isApiError(sessionQuery.error)
       ? sessionQuery.error.message
-      : '会话信息读不到，请稍后再试。';
+      : '无法获取登录状态，请重试';
     return (
       <div className={styles.page}>
         <div className={styles.container}>
@@ -167,7 +167,7 @@ export function SetupPage() {
     if (passwordSubmitting) return;
 
     if (nextPassword !== confirmPassword) {
-      setConfirmError('两次输入的新密码不一致。');
+      setConfirmError('两次输入的新密码不一致');
       return;
     }
 
@@ -193,7 +193,7 @@ export function SetupPage() {
         setPasswordError(err.message);
       } else {
         setPasswordError(
-          err instanceof Error && err.message ? err.message : '修改密码失败，请再试一次。',
+          err instanceof Error && err.message ? err.message : '修改密码失败，请重试',
         );
       }
     }
@@ -217,10 +217,10 @@ export function SetupPage() {
       totpSubmittingRef.current = false;
       setTotpSubmitting(false);
       if (isApiError(err)) {
-        setTotpError(err.error === 'bad_code' ? '验证码不对。' : err.message);
+        setTotpError(err.error === 'bad_code' ? '验证码错误' : err.message);
       } else {
         setTotpError(
-          err instanceof Error && err.message ? err.message : '开启两步验证失败，请再试一次。',
+          err instanceof Error && err.message ? err.message : '开启两步验证失败，请重试',
         );
       }
     }
@@ -271,7 +271,7 @@ export function SetupPage() {
       } else if (isApiError(err)) {
         setFinishError(err.message);
       } else {
-        setFinishError('刷新会话失败，请再试一次。');
+        setFinishError('刷新登录状态失败，请重试');
       }
     }
   }
@@ -283,7 +283,7 @@ export function SetupPage() {
           <h1 className={styles.title}>恢复码</h1>
 
           <div role="status" className={styles.warningBanner}>
-            恢复码离开这个页面就再也看不到了。
+            恢复码仅显示这一次，离开本页后无法再查看
           </div>
 
           <ul className={styles.codesGrid}>
@@ -310,7 +310,7 @@ export function SetupPage() {
               checked={savedConfirmed}
               onChange={(e) => setSavedConfirmed(e.target.checked)}
             />
-            <span>我已经把恢复码存好了</span>
+            <span>我已妥善保存恢复码</span>
           </label>
 
           {finishError ? (
@@ -345,7 +345,7 @@ export function SetupPage() {
     if (totpSetupQuery.error || !totpSetupQuery.data) {
       const message = isApiError(totpSetupQuery.error)
         ? totpSetupQuery.error.message
-        : '获取两步验证配置失败，请再试一次。';
+        : '加载两步验证配置失败，请重试';
       return (
         <div className={styles.card}>
           <h1 className={styles.title}>开启两步验证</h1>
@@ -368,11 +368,12 @@ export function SetupPage() {
         <CopyText text={setup.secret} />
 
         <Field
-          label="验证器里的六位数字"
+          label="6 位验证码"
           type="text"
           inputMode="numeric"
           autoComplete="one-time-code"
           maxLength={6}
+          placeholder="输入验证器里的 6 位数字"
           mono
           value={totpCode}
           onChange={handleTotpCodeChange}
@@ -402,13 +403,15 @@ export function SetupPage() {
             <span className={styles.brandName}>AMT 跳板机</span>
           </div>
 
-          <Button
-            variant="ghost"
-            loading={logout.isPending}
-            onClick={() => logout.mutate()}
-          >
-            退出
-          </Button>
+          <div className={styles.topBarRight}>
+            <Button
+              variant="ghost"
+              loading={logout.isPending}
+              onClick={() => logout.mutate()}
+            >
+              退出
+            </Button>
+          </div>
         </header>
 
         {hasTwoSteps ? (
@@ -426,7 +429,7 @@ export function SetupPage() {
               className={currentStep === 2 ? styles.stepActive : styles.stepIdle}
             >
               <span className={styles.stepNum}>2</span>
-              开两步验证
+              两步验证
             </li>
           </ol>
         ) : null}
@@ -450,7 +453,7 @@ export function SetupPage() {
               label="新密码"
               type="password"
               autoComplete="new-password"
-              hint="至少 10 位，不能和用户名一样。"
+              hint="至少 10 位，不能与用户名相同"
               value={nextPassword}
               onChange={(e) => {
                 const value = e.target.value;
@@ -463,7 +466,7 @@ export function SetupPage() {
             />
 
             <Field
-              label="再输一次"
+              label="确认新密码"
               type="password"
               autoComplete="new-password"
               error={confirmError}
@@ -485,7 +488,7 @@ export function SetupPage() {
             ) : null}
 
             <Button variant="primary" fullWidth type="submit" loading={passwordSubmitting}>
-              改密码
+              修改密码
             </Button>
           </form>
         ) : (

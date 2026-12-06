@@ -13,7 +13,7 @@ export function PlaceholderPage({ title, showHomeLink = false }: PlaceholderPage
       {showHomeLink && (
         <div>
           <Button variant="secondary" to="/devices">
-            回到设备
+            返回设备页
           </Button>
         </div>
       )}

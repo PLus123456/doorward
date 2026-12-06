@@ -61,7 +61,7 @@ export function DevicePageShell({
   if (!id) {
     return (
       <Panel>
-        <EmptyState message="没有这台设备。" />
+        <EmptyState message="找不到这台设备" />
       </Panel>
     );
   }
@@ -78,7 +78,7 @@ export function DevicePageShell({
   if (isNotFound) {
     return (
       <Panel>
-        <EmptyState message="没有这台设备。" />
+        <EmptyState message="找不到这台设备" />
       </Panel>
     );
   }
@@ -89,7 +89,7 @@ export function DevicePageShell({
         ? error.message
         : error instanceof Error && error.message
           ? error.message
-          : '设备信息读不到，请稍后再试。';
+          : '无法获取设备信息，请稍后重试';
       return (
         <Panel>
           <ErrorState message={message} onRetry={() => void refetch()} />
@@ -98,7 +98,7 @@ export function DevicePageShell({
     }
     return (
       <Panel>
-        <EmptyState message="没有这台设备。" />
+        <EmptyState message="找不到这台设备" />
       </Panel>
     );
   }
@@ -108,7 +108,7 @@ export function DevicePageShell({
       ? new Date(dataUpdatedAt).toISOString()
       : detail.power.checkedAt;
   const agoText = lastReadIso ? formatAgo(lastReadIso) : '刚才';
-  const staleMessage = `设备信息读不到，下面是 ${agoText}${agoText.endsWith('前') ? '' : ' '}读到的。`;
+  const staleMessage = `设备刷新失败，当前显示 ${agoText}${agoText.endsWith('前') ? '' : ' '}的数据`;
 
   return (
     <>
@@ -121,7 +121,7 @@ export function DevicePageShell({
             loading={isFetching}
             onClick={() => void refetch()}
           >
-            再试一次
+            重试
           </Button>
         </div>
       ) : null}

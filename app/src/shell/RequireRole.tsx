@@ -26,7 +26,7 @@ export function RequireRole({ role, children }: RequireRoleProps) {
       ? error.message
       : error instanceof Error && error.message
         ? error.message
-        : '会话信息读不到，请稍后再试。';
+        : '无法获取登录状态，请重试';
     return (
       <Panel>
         <ErrorState message={message} onRetry={() => void refetch()} />
@@ -41,7 +41,7 @@ export function RequireRole({ role, children }: RequireRoleProps) {
   if (!hasRole(data.user.role, role)) {
     return (
       <Panel>
-        <EmptyState message="你的账号没有这个权限。" />
+        <EmptyState message="当前账号无权访问此页面" />
       </Panel>
     );
   }

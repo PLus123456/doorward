@@ -13,12 +13,13 @@
   gap: var(--gap);
 }
 
-/* 远程桌面页按实际视口剩余高度排布，避免有明文提示条或刷新提示条时出现纵向滚动 */
+/* 远程桌面页按实际视口剩余高度排布，避免出现纵向滚动条 */
 .mainDesktop {
   height: 100vh;
 }
 
-@media (max-width: 832px) {
+/* 手机竖屏与折叠屏外屏（<= 640px）：顶部 52px 紧凑栏 + 工作区铺满 */
+@media (max-width: 640px) {
   .shell {
     flex-direction: column;
     align-items: stretch;
