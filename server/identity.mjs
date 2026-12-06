@@ -10,6 +10,10 @@ import { logOperationalEvent } from './ops-log.mjs';
 
 const minute = 60_000;
 const challengeMs = 5 * minute;
+const maxPendingChallengesPerAccount = 16;
+const maxPendingChallengesPerSource = 2;
+const maxChallengeStartsPerSource = 8;
+const maxChallengeBuckets = 1024;
 const enrollmentMs = 10 * minute;
 const maxEnrollmentStarts = 4;
 const maxEnrollmentAccounts = 1024;
@@ -147,6 +151,12 @@ function remainingLock(limits, keys, time) {
   return Math.max(0, ...keys.map(key => Math.ceil(((limits[key]?.lockedUntil ?? 0) - time) / 1000)));
 }
 
+function challengeSlotAvailableAt(challenges, limit) {
+  if (challenges.length < limit) return 0;
+  const expiries = challenges.map(challenge => challenge.expiresAt).sort((a, b) => a - b);
+  return expiries[expiries.length - limit];
+}
+
 function liveFailureEntry(key, entry, time) {
   return !key.startsWith('user:') && entry?.expiresAt > time;
 }
@@ -240,6 +250,8 @@ export function createIdentity(runtime) {
   const recentActivity = new Map();
   const mediaHolds = new Map();
   const pendingFailures = new Map();
+  const challengeStarts = new Map();
+  let challengeWindowEndsAt = -Infinity;
   const enrollmentStarts = new Map();
   let enrollmentWindowEndsAt = -Infinity;
   let passwordWork = 0;
@@ -466,6 +478,29 @@ export function createIdentity(runtime) {
     ctx.send(200, { next: 'done' });
   }
 
+  function reserveChallenge(ctx, user, pending, time) {
+    if (time >= challengeWindowEndsAt) {
+      challengeStarts.clear();
+      challengeWindowEndsAt = time + minute;
+    }
+    const key = `${user.id}\0${ctx.ip}`;
+    const starts = challengeStarts.get(key) ?? 0;
+    const sourcePending = pending.filter(challenge => challenge.ip === ctx.ip);
+    let retryAt = Math.max(
+      challengeSlotAvailableAt(pending, maxPendingChallengesPerAccount),
+      challengeSlotAvailableAt(sourcePending, maxPendingChallengesPerSource),
+    );
+    if (starts >= maxChallengeStartsPerSource || (starts === 0 && challengeStarts.size >= maxChallengeBuckets)) {
+      retryAt = Math.max(retryAt, challengeWindowEndsAt);
+    }
+    if (retryAt > time) {
+      auditLogin(ctx, 'login.locked', '待验证登录达到限额', 'password', user);
+      const retryAfterSec = Math.ceil((retryAt - time) / 1000);
+      throw new ApiError(429, 'rate_limited', '待验证的两步登录达到限额，请稍后再试。', { retryAfterSec });
+    }
+    challengeStarts.set(key, starts + 1);
+  }
+
   async function login(ctx) {
     const username = normalizeUsername(ctx.body.username);
     const keys = loginKeys(username, ctx.ip);
@@ -482,17 +517,19 @@ export function createIdentity(runtime) {
         temporaryPasswordExpired(current, time) || current.passwordHash.digest !== account.passwordHash.digest) {
       failLogin(ctx, keys, time, 'password', badCredentials(), current);
     }
+    const oldChallenge = presentedHash(ctx, challengeCookie);
+    // 只替换这个浏览器在同一来源已持有的挑战，其他有效挑战留给原浏览器完成。
+    const keepChallenge = entry => entry.expiresAt > time && (entry.tokenHash !== oldChallenge || entry.ip !== ctx.ip);
+    if (current.totp) {
+      const pending = store.state.challenges.filter(entry => entry.userId === current.id && keepChallenge(entry));
+      reserveChallenge(ctx, current, pending, time);
+    }
     const result = store.update(state => {
       const user = userById(state, current.id);
       const oldSessionId = discardPresentedSession(state, ctx);
-      const oldChallenge = presentedHash(ctx, challengeCookie);
-      state.challenges = state.challenges.filter(entry => entry.expiresAt > time && entry.tokenHash !== oldChallenge);
+      state.challenges = state.challenges.filter(keepChallenge);
       if (!user.totp) return { session: rememberLogin(state, user, keys, time, ctx), oldSessionId };
       const token = randomToken();
-      const currentChallenges = state.challenges.filter(entry => entry.userId === user.id);
-      if (currentChallenges.length >= 16) {
-        state.challenges = state.challenges.filter(entry => entry !== currentChallenges[0]);
-      }
       state.challenges.push({ tokenHash: sha256(token), userId: user.id, ip: ctx.ip, expiresAt: time + challengeMs });
       return { token, oldSessionId };
     });
@@ -902,6 +939,7 @@ export function createIdentity(runtime) {
     recentActivity.clear();
     mediaHolds.clear();
     pendingFailures.clear();
+    challengeStarts.clear();
     enrollmentStarts.clear();
   }
 

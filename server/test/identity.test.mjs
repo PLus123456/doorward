@@ -96,6 +96,16 @@ function assertCookie(cookie) {
   assert.ok(!cookie.includes('Domain='));
 }
 
+async function enrollTotp(f, client) {
+  const setup = await f.request('POST', '/api/account/totp/setup', client);
+  assert.equal(setup.status, 200);
+  const enabled = await f.request('POST', '/api/account/totp/enable', {
+    ...client, body: { code: codeAt(setup.data.secret, f.now()) },
+  });
+  assert.equal(enabled.status, 200);
+  return enabled.data.recoveryCodes;
+}
+
 test('无默认管理员，设置两步验证，密码步骤与正式会话隔离，拒绝重放', async t => {
   const f = fixture(t);
   assert.equal(f.runtime.store.state.users.length, 0);
@@ -163,6 +173,100 @@ test('无默认管理员，设置两步验证，密码步骤与正式会话隔�
   assert.equal((await f.request('GET', '/api/session', options)).data.user.totpEnabled, false);
   assert.equal((await f.request('GET', '/api/session', { jar: old, https: true })).status, 401);
   assert.equal((await f.request('GET', '/api/session', { jar: success.jar, https: true })).status, 401);
+});
+
+test('待验证登录限额保留同源两个浏览器、其他来源和已有会话', async t => {
+  const f = fixture(t);
+  const admin = await f.seed();
+  const ip = '192.0.2.10';
+  const primary = { ip, jar: (await f.login(f.account, { ip })).jar };
+  const recoveryCodes = await enrollTotp(f, primary);
+  const clients = [ip, ip, '192.0.2.11'].map(ip => ({ ip, jar: new Map() }));
+  for (const client of clients) {
+    assert.deepEqual((await f.login(f.account, client)).data, { next: 'totp' });
+  }
+
+  const pending = f.runtime.store.state.challenges;
+  const denied = await f.login(f.account, primary);
+  assert.equal(denied.status, 429);
+  assert.equal(denied.data.error, 'rate_limited');
+  assert.equal(denied.data.retryAfterSec, 300);
+  assert.deepEqual(denied.setCookies, []);
+  assert.deepEqual(f.runtime.store.state.challenges, pending);
+  assert.equal((await f.request('GET', '/api/session', primary)).status, 200);
+
+  // 用临时状态填充已有位置，真实夹具仍只启动少量正常登录。
+  f.runtime.store.update(state => {
+    state.challenges.push(...Array.from({ length: 13 }, (_, index) => ({
+      tokenHash: sha256(randomBytes(32)), userId: admin.id, ip: `192.0.2.${100 + index}`,
+      expiresAt: f.now() + 15_000,
+    })));
+  });
+  const full = f.runtime.store.state.challenges;
+  const fourth = { ip: '192.0.2.12', jar: new Map() };
+  const fullResponse = await f.login(f.account, fourth);
+  assert.equal(fullResponse.status, 429);
+  assert.equal(fullResponse.data.retryAfterSec, 15);
+  assert.deepEqual(fullResponse.setCookies, []);
+  assert.deepEqual(f.runtime.store.state.challenges, full);
+  f.advance(15_000);
+  assert.deepEqual((await f.login(f.account, fourth)).data, { next: 'totp' });
+  assert.equal(f.runtime.store.state.challenges.length, 4);
+
+  for (const [index, client] of [...clients, fourth].entries()) {
+    const result = await f.request('POST', '/api/auth/totp', { ...client, body: { recoveryCode: recoveryCodes[index] } });
+    assert.equal(result.status, 200);
+    assert.equal((await f.request('GET', '/api/session', client)).status, 200);
+  }
+});
+
+test('待验证登录签发预算按账号和来源独立，限速期间仍可完成验证', async t => {
+  const f = fixture(t);
+  await f.seed();
+  const ip = '192.0.2.10';
+  const primary = { ip, jar: (await f.login(f.account, { ip })).jar };
+  const recoveryCodes = await enrollTotp(f, primary);
+
+  const created = await f.request('POST', '/api/users', {
+    ...primary, body: { username: 'otheruser', displayName: '同来源另一用户', role: 'viewer' },
+  });
+  assert.equal(created.status, 201);
+  const secondAccount = { username: created.data.user.username, password: fakePassword() };
+  const second = { ip, jar: new Map() };
+  assert.equal((await f.login({ ...secondAccount, password: created.data.tempPassword }, second)).status, 200);
+  assert.equal((await f.request('POST', '/api/account/password', {
+    ...second, body: { current: created.data.tempPassword, next: secondAccount.password },
+  })).status, 204);
+  const secondRecoveryCodes = await enrollTotp(f, second);
+
+  const client = { ip, jar: new Map() };
+  for (let attempt = 0; attempt < 8; attempt++) {
+    assert.deepEqual((await f.login(f.account, client)).data, { next: 'totp' });
+  }
+  assert.equal(f.runtime.store.state.challenges.length, 1);
+  const pending = f.runtime.store.state.challenges;
+  const limited = await f.login(f.account, client);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.data.error, 'rate_limited');
+  assert.equal(limited.data.retryAfterSec, 60);
+  assert.deepEqual(limited.setCookies, []);
+  assert.deepEqual(f.runtime.store.state.challenges, pending);
+
+  const otherSource = { ip: '192.0.2.11', jar: new Map() };
+  assert.deepEqual((await f.login(f.account, otherSource)).data, { next: 'totp' });
+  assert.deepEqual((await f.login(secondAccount, second)).data, { next: 'totp' });
+  assert.equal((await f.request('POST', '/api/auth/totp', {
+    ...second, body: { recoveryCode: secondRecoveryCodes[0] },
+  })).status, 200);
+  assert.equal((await f.request('POST', '/api/auth/totp', {
+    ...client, body: { recoveryCode: recoveryCodes[0] },
+  })).status, 200);
+
+  f.advance(60_000);
+  assert.deepEqual((await f.login(f.account, client)).data, { next: 'totp' });
+  assert.equal((await f.request('POST', '/api/auth/totp', {
+    ...otherSource, body: { recoveryCode: recoveryCodes[1] },
+  })).status, 200);
 });
 
 test('重开两步验证时只替换本会话的待绑定种子', async t => {
