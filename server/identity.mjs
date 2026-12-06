@@ -11,6 +11,8 @@ import { logOperationalEvent } from './ops-log.mjs';
 const minute = 60_000;
 const challengeMs = 5 * minute;
 const enrollmentMs = 10 * minute;
+const maxEnrollmentStarts = 4;
+const maxEnrollmentAccounts = 1024;
 const tempPasswordMs = 72 * 60 * minute;
 const maxFailureRecords = 8192;
 const roles = new Set(['admin', 'operator', 'viewer']);
@@ -238,6 +240,8 @@ export function createIdentity(runtime) {
   const recentActivity = new Map();
   const mediaHolds = new Map();
   const pendingFailures = new Map();
+  const enrollmentStarts = new Map();
+  let enrollmentWindowEndsAt = -Infinity;
   let passwordWork = 0;
 
   async function derive(operation, ...args) {
@@ -662,10 +666,23 @@ export function createIdentity(runtime) {
   }
 
   function beginEnrollment(ctx) {
+    const { user } = requireActor(ctx);
+    if (user.totp) throw new ApiError(409, 'not_available', '两步验证已经开启。');
     const time = now();
+    // 按账号限制二维码生成，多个会话共用配额。
+    if (time >= enrollmentWindowEndsAt) {
+      enrollmentStarts.clear();
+      enrollmentWindowEndsAt = time + minute;
+    }
+    const starts = enrollmentStarts.get(user.id) ?? 0;
+    if (starts >= maxEnrollmentStarts || (starts === 0 && enrollmentStarts.size >= maxEnrollmentAccounts)) {
+      const retryAfterSec = Math.ceil((enrollmentWindowEndsAt - time) / 1000);
+      throw new ApiError(429, 'rate_limited', '重开两步验证设置过于频繁，请稍后再试。', { retryAfterSec });
+    }
+    enrollmentStarts.set(user.id, starts + 1);
+
     const setup = store.update(state => {
-      const { user, session } = requireActor(ctx, state);
-      if (user.totp) throw new ApiError(409, 'not_available', '两步验证已经开启。');
+      const { session } = requireActor(ctx, state);
       const secret = randomBytes(20);
       try {
         const response = totpSetup(user.username, secret);
@@ -885,6 +902,7 @@ export function createIdentity(runtime) {
     recentActivity.clear();
     mediaHolds.clear();
     pendingFailures.clear();
+    enrollmentStarts.clear();
   }
 
   return { authenticate, handle, validateSession, sessionIsLive, touchSession, holdMedia, close };

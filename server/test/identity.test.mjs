@@ -212,6 +212,43 @@ test('重开两步验证时只替换本会话的待绑定种子', async t => {
   assert.equal(alreadyEnabled.data.error, 'not_available');
 });
 
+test('重开两步验证按账号限速，拒绝时保留待绑定种子', async t => {
+  const f = fixture(t);
+  await f.seed();
+  const current = { jar: (await f.login()).jar };
+  const other = { jar: (await f.login()).jar };
+  const begin = session => f.request('POST', '/api/account/totp/setup', session);
+  const updates = t.mock.method(f.runtime.store, 'update');
+
+  const secrets = [];
+  for (const session of [current, other, current, current]) {
+    const setup = await begin(session);
+    assert.equal(setup.status, 200);
+    secrets.push(setup.data.secret);
+  }
+  assert.equal(new Set(secrets).size, 4);
+  const limited = await begin(current);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.data.error, 'rate_limited');
+  assert.equal(limited.data.retryAfterSec, 60);
+  assert.equal(Object.hasOwn(limited.data, 'secret'), false);
+
+  f.advance(59_999);
+  const sameAccount = await begin(other);
+  assert.equal(sameAccount.status, 429);
+  assert.equal(sameAccount.data.retryAfterSec, 1);
+  assert.equal(updates.mock.callCount(), 4);
+
+  f.advance(1);
+  const renewed = await begin(other);
+  assert.equal(renewed.status, 200);
+  assert.ok(!secrets.includes(renewed.data.secret));
+  const enabled = await f.request('POST', '/api/account/totp/enable', {
+    ...current, body: { code: codeAt(secrets.at(-1), f.now()) },
+  });
+  assert.equal(enabled.status, 200);
+});
+
 test('锁定绑定来源，匿名审计只归属已知账号，正常来源仍可登录', async t => {
   const f = fixture(t);
   // 审计轮转与身份使用同一测试时钟，避免跨分钟的检查点写入混入锁定计数。
