@@ -1,5 +1,5 @@
 /**
- * amt-console 接口契约（类型部分）· v0 草案
+ * amt-console 接口契约（类型部分）· v1
  *
  * 这个文件是前后端共用的唯一类型来源：
  *   - 后端实现这里描述的 REST 接口和浏览器 SDK；
@@ -113,6 +113,7 @@ export interface ActiveSession {
   deviceId: string;
   deviceName: string;
   since: ISODate;
+  /** 来源地址。非管理员看别人的连接时是空串。 */
   ip: string;
 }
 
@@ -227,6 +228,7 @@ export type AuditType =
   | 'session.start' // 远程桌面 / 串口终端 / 挂载镜像 / 高级控制台 开始
   | 'session.end'
   | 'power'
+  | 'advanced.op' // 管理员在高级控制台里做的一个写操作（哪个对象、哪个方法在 details 里）
   | 'device.create'
   | 'device.update'
   | 'device.delete'
@@ -296,7 +298,7 @@ export interface SystemInfo {
   /** 例如 "198.51.100.28:3010" */
   listen: string;
   https: boolean;
-  /** 配置文件里允许连的设备地址（只读，网页上改不了） */
+  /** 配置文件里允许连的设备地址，带端口，例如 "198.51.100.19:16992,16994"（只读，网页上改不了） */
   allowedTargets: string[];
   dataDir: string;
 }
