@@ -31,10 +31,18 @@
   border-radius: var(--r-control);
   background: var(--panel);
   cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease-out-quint),
+    background-color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .option:hover {
   background: var(--bg);
+}
+
+.option:active {
+  transform: scale(0.99);
 }
 
 .optionChecked {

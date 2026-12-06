@@ -3,10 +3,13 @@
   inset: 0;
   z-index: 100;
   background: var(--overlay);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
+  animation: dialogOverlayIn var(--dur-fast) var(--ease-out-quint) both;
 }
 
 .dialog {
@@ -20,6 +23,27 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  animation: dialogEnter var(--dur-normal) var(--ease-out-expo) both;
+}
+
+@keyframes dialogOverlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dialogEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
 }
 
 .dialog:focus {

@@ -1,4 +1,5 @@
 .group {
+  position: relative;
   display: inline-flex;
   flex-wrap: wrap;
   max-width: 100%;
@@ -8,7 +9,27 @@
   background: var(--well);
 }
 
+.indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--r-tab);
+  background: var(--panel);
+  box-shadow: var(--shadow-tab);
+  pointer-events: none;
+}
+
+.indicatorAnimated {
+  transition:
+    transform var(--dur-normal) var(--ease-out-expo),
+    width var(--dur-normal) var(--ease-out-expo),
+    height var(--dur-normal) var(--ease-out-expo);
+}
+
 .option {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   min-height: var(--h-control);
@@ -21,10 +42,17 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .option:hover:not(.active):not(:disabled) {
   color: var(--fg);
+}
+
+.option:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .option:disabled {
@@ -37,4 +65,9 @@
   color: var(--fg);
   font-weight: 600;
   box-shadow: var(--shadow-tab);
+}
+
+.hasIndicator .active {
+  background: transparent;
+  box-shadow: none;
 }

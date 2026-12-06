@@ -2,11 +2,12 @@
 .spacer {
   flex: none;
   width: 252px;
-  transition: width 0.18s ease;
+  transition: width var(--dur-panel) var(--ease-out-expo);
 }
 
 .spacerSlim {
   width: 56px;
+  transition: width var(--dur-normal) var(--ease-out-quint);
 }
 
 /* ── 遮罩层（手机抽屉 / compact 点击展开态） ── */
@@ -15,8 +16,9 @@
   inset: 0;
   z-index: 55;
   background: var(--overlay);
-  backdrop-filter: blur(2px);
-  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  animation: railBackdropIn var(--dur-fast) var(--ease-out-quint) both;
 }
 
 .backdropLight {
@@ -40,16 +42,27 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
   transition:
-    width 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    width var(--dur-panel) var(--ease-out-expo),
+    padding var(--dur-panel) var(--ease-out-expo),
+    background-color var(--dur-normal) var(--ease-out-expo),
+    border-color var(--dur-normal) var(--ease-out-expo),
+    box-shadow var(--dur-panel) var(--ease-out-expo),
+    backdrop-filter var(--dur-panel) var(--ease-out-expo);
 }
 
 .railSlim {
   width: 56px;
   padding: 14px 8px;
   align-items: center;
+  transition:
+    width var(--dur-normal) var(--ease-out-quint),
+    padding var(--dur-normal) var(--ease-out-quint),
+    background-color var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    backdrop-filter var(--dur-fast) var(--ease-out-quint);
 }
 
 .railFloating {
@@ -69,6 +82,18 @@
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   box-shadow: var(--shadow-dialog);
+  animation: railDrawerIn var(--dur-panel) var(--ease-out-expo) both;
+}
+
+.railMobileDrawer:focus {
+  outline: none;
+}
+
+/* 展开态锁定内容最小宽度，让 56px ↔ 260px 伸缩过程平滑揭幕、不出现逐帧重排抖动 */
+.rail:not(.railSlim):not(.railMobileDrawer) .topRow,
+.rail:not(.railSlim):not(.railMobileDrawer) .deviceNav,
+.rail:not(.railSlim):not(.railMobileDrawer) .bottom {
+  min-width: 231px;
 }
 
 /* ── 顶部品牌与收起/展开按钮 ── */
@@ -111,6 +136,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  animation: railReveal var(--dur-normal) var(--ease-out-expo) both;
 }
 
 .toggleBtn {
@@ -124,11 +150,19 @@
   border-radius: var(--r-tab);
   background: transparent;
   color: var(--rail-fg-2);
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .toggleBtn:hover {
   background: var(--rail-active);
   color: var(--rail-fg);
+}
+
+.toggleBtn:active {
+  transform: scale(0.92);
 }
 
 .toggleBtnActive {
@@ -163,6 +197,7 @@
   font-size: var(--fs-label);
   color: var(--rail-fg-2);
   white-space: nowrap;
+  animation: railReveal var(--dur-normal) var(--ease-out-expo) both;
 }
 
 .skeletonList {
@@ -197,11 +232,19 @@
   min-height: 54px;
   padding: 8px 10px;
   border-radius: var(--r-control);
-  transition: background-color 0.14s ease;
+  animation: railReveal var(--dur-normal) var(--ease-out-expo) both;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .deviceItem:hover {
   background: var(--rail-active);
+}
+
+.deviceItem:active {
+  transform: scale(0.985);
 }
 
 .dot {
@@ -254,11 +297,19 @@
   font-weight: 600;
   color: var(--rail-fg);
   background: transparent;
-  transition: background-color 0.14s ease;
+  animation: railSlimReveal var(--dur-fast) var(--ease-out-expo) both;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .slimDeviceItem:hover {
   background: var(--rail-active);
+}
+
+.slimDeviceItem:active {
+  transform: scale(0.93);
 }
 
 .slimDot {
@@ -283,11 +334,22 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  animation: railSlimReveal var(--dur-fast) var(--ease-out-expo) both;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .slimAddBtn:hover {
   background: var(--rail-active);
   color: var(--rail-fg);
+  border-color: var(--rail-fg-2);
+}
+
+.slimAddBtn:active {
+  transform: scale(0.93);
 }
 
 .slimErrorBtn {
@@ -301,6 +363,13 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
+}
+
+.slimErrorBtn:active {
+  transform: scale(0.93);
 }
 
 .addBtn {
@@ -317,10 +386,20 @@
   color: var(--rail-fg);
   font-weight: 500;
   white-space: nowrap;
+  animation: railReveal var(--dur-normal) var(--ease-out-expo) both;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .addBtn:hover {
   background: var(--rail-active);
+  border-color: var(--rail-fg-2);
+}
+
+.addBtn:active {
+  transform: scale(0.98);
 }
 
 /* ── 底部导航与账号行 ── */
@@ -361,10 +440,19 @@
   color: var(--rail-fg);
   font-weight: 500;
   white-space: nowrap;
+  animation: railReveal var(--dur-normal) var(--ease-out-expo) both;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .navLink:hover {
   background: var(--rail-active);
+}
+
+.navLink:active {
+  transform: scale(0.985);
 }
 
 .slimNavLink {
@@ -375,11 +463,20 @@
   align-items: center;
   justify-content: center;
   color: var(--rail-fg-2);
+  animation: railSlimReveal var(--dur-fast) var(--ease-out-expo) both;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .slimNavLink:hover {
   background: var(--rail-active);
   color: var(--rail-fg);
+}
+
+.slimNavLink:active {
+  transform: scale(0.93);
 }
 
 .activeItem {
@@ -395,6 +492,7 @@
   padding: 0 0 0 10px;
   font-size: var(--fs-small);
   color: var(--rail-fg-2);
+  animation: railReveal var(--dur-normal) var(--ease-out-expo) both;
 }
 
 .userLabel {
@@ -416,6 +514,10 @@
   background: transparent;
   border: 0;
   color: var(--rail-fg-2);
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .railSlim .logoutBtn {
@@ -425,6 +527,10 @@
 .logoutBtn:hover:not(:disabled) {
   background: var(--rail-active);
   color: var(--rail-fg);
+}
+
+.logoutBtn:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 /* ── 手机端顶部栏（<= 640px，含折叠屏外屏） ── */
@@ -455,10 +561,17 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
 }
 
 .mobileMenuBtn:hover {
   background: var(--rail-active);
+}
+
+.mobileMenuBtn:active {
+  transform: scale(0.92);
 }
 
 .mobileCenter {
@@ -475,4 +588,46 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@keyframes railBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes railDrawerIn {
+  from {
+    opacity: 0.72;
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes railReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes railSlimReveal {
+  from {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }

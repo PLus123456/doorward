@@ -11,6 +11,28 @@
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-quint),
+    border-color var(--dur-fast) var(--ease-out-quint),
+    color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    transform var(--dur-instant) var(--ease-spring);
+}
+
+.button:active:not(:disabled):not(.disabled) {
+  transform: scale(0.975);
+}
+
+.iconOnly:active:not(:disabled):not(.disabled) {
+  transform: scale(0.93);
+}
+
+.chevron {
+  transition: transform var(--dur-normal) var(--ease-out-expo);
+}
+
+.button[aria-expanded='true'] .chevron {
+  transform: rotate(180deg);
 }
 
 .fullWidth {
@@ -61,7 +83,23 @@
   font-weight: 600;
 }
 
-.light.secondary:hover:not(:disabled):not(.disabled),
+.light.primary:hover:not(:disabled):not(.disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--fg));
+}
+
+.light.danger:hover:not(:disabled):not(.disabled) {
+  background: color-mix(in srgb, var(--red) 88%, var(--fg));
+}
+
+.light.dangerQuiet:hover:not(:disabled):not(.disabled) {
+  background: color-mix(in srgb, var(--red-wash) 86%, var(--red));
+}
+
+.light.secondary:hover:not(:disabled):not(.disabled) {
+  background: var(--bg);
+  border-color: var(--fg-3);
+}
+
 .light.ghost:hover:not(:disabled):not(.disabled) {
   background: var(--bg);
 }
@@ -113,7 +151,19 @@
   font-weight: 600;
 }
 
-.onDark.secondary:hover:not(:disabled):not(.disabled),
+.onDark.primary:hover:not(:disabled):not(.disabled) {
+  background: var(--accent-fg);
+}
+
+.onDark.danger:hover:not(:disabled):not(.disabled) {
+  background: color-mix(in srgb, var(--red) 88%, var(--accent-fg));
+}
+
+.onDark.secondary:hover:not(:disabled):not(.disabled) {
+  background: var(--rail-active);
+  border-color: var(--rail-fg-2);
+}
+
 .onDark.ghost:hover:not(:disabled):not(.disabled) {
   background: var(--rail-active);
 }
@@ -154,7 +204,7 @@
   border-color: var(--rail-line);
 }
 
-/* 纯 CSS 加载转圈，不写死色值 */
+/* 纯 CSS 加载转圈，采用变速非线性节奏，不写死色值 */
 .spinner {
   flex: none;
   width: 14px;
@@ -162,7 +212,7 @@
   border: 2px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
-  animation: spin 0.7s linear infinite;
+  animation: spin 0.78s var(--ease-spin) infinite;
 }
 
 @keyframes spin {

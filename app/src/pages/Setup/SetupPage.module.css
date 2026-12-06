@@ -62,6 +62,7 @@
   gap: 8px;
   font-weight: 600;
   color: var(--fg);
+  transition: color var(--dur-normal) var(--ease-out-quint);
 }
 
 .stepIdle {
@@ -69,6 +70,7 @@
   align-items: center;
   gap: 8px;
   color: var(--fg-3);
+  transition: color var(--dur-normal) var(--ease-out-quint);
 }
 
 .stepNum {
@@ -81,6 +83,11 @@
   border-radius: 50%;
   font-family: var(--font-mono);
   font-size: var(--fs-mono);
+  transition:
+    background-color var(--dur-normal) var(--ease-out-expo),
+    border-color var(--dur-normal) var(--ease-out-expo),
+    color var(--dur-normal) var(--ease-out-expo),
+    transform var(--dur-normal) var(--ease-spring);
 }
 
 .stepActive .stepNum {
@@ -108,6 +115,7 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  animation: setupCardIn var(--dur-slow) var(--ease-out-expo) both;
 }
 
 .title {
@@ -125,6 +133,7 @@
   background: var(--red-wash);
   color: var(--red);
   font-size: var(--fs-small);
+  animation: setupBannerIn var(--dur-fast) var(--ease-out-expo) both;
 }
 
 .warningBanner {
@@ -134,6 +143,7 @@
   color: var(--orange);
   font-size: var(--fs-small);
   text-align: center;
+  animation: setupBannerIn var(--dur-fast) var(--ease-out-expo) both;
 }
 
 .qrBox {
@@ -189,4 +199,26 @@
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
+}
+
+@keyframes setupCardIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes setupBannerIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }

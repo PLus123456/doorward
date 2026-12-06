@@ -42,6 +42,7 @@
   align-items: center;
   justify-content: center;
   gap: 20px;
+  animation: terminalOverlayIn var(--dur-normal) var(--ease-out-quint) both;
 }
 
 .stateText {
@@ -65,12 +66,21 @@
   border: 2.5px solid var(--rail-line-2);
   border-top-color: var(--rail-accent);
   border-radius: 50%;
-  animation: terminalSpin 0.8s linear infinite;
+  animation: terminalSpin 0.82s var(--ease-spin) infinite;
 }
 
 @keyframes terminalSpin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@keyframes terminalOverlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 

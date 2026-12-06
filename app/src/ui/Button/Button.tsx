@@ -95,7 +95,12 @@ export function Button({
         <Icon name={icon} />
       ) : null}
       {children}
-      {rightIcon ? <Icon name={rightIcon} /> : null}
+      {rightIcon ? (
+        <Icon
+          name={rightIcon}
+          className={rightIcon === 'chevron-down' ? styles.chevron : undefined}
+        />
+      ) : null}
     </>
   );
 

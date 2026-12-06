@@ -39,6 +39,7 @@
 
 .rowClickable {
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out-quint);
 }
 
 .rowClickable:hover,

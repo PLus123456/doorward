@@ -7,3 +7,10 @@
 .tabsRow {
   display: flex;
 }
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  animation: amtPageEnter var(--dur-normal) var(--ease-out-expo) both;
+}

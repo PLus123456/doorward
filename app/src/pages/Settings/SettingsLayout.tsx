@@ -47,7 +47,7 @@ export function SettingsLayout({ activeTab, children }: SettingsLayoutProps) {
       <div className={styles.tabsRow}>
         <SegTabs ariaLabel="设置" items={tabItems} />
       </div>
-      {children}
+      <div className={styles.content}>{children}</div>
     </div>
   );
 }

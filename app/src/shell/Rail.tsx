@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { Link, useLocation, useMatch } from 'react-router-dom';
 import { deviceStatus, roleLabel } from '../lib/words';
@@ -41,12 +41,20 @@ export function Rail() {
   const [hovered, setHovered] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const mobileDrawerRef = useRef<HTMLElement>(null);
 
   // 切换路由或屏幕形态时自动收起浮层抽屉
   useEffect(() => {
     setDrawerOpen(false);
     setHovered(false);
   }, [mode, location.pathname]);
+
+  // 手机抽屉打开时将焦点移入抽屉，确保键盘导航与 Esc 关闭立即可用
+  useEffect(() => {
+    if (mode === 'mobile' && drawerOpen) {
+      mobileDrawerRef.current?.focus();
+    }
+  }, [mode, drawerOpen]);
 
   const isAdmin = session?.user.role === 'admin';
   const sortedDevices = devices ? sortDevicesByName(devices) : [];
@@ -439,6 +447,8 @@ export function Rail() {
                 onClick={() => setDrawerOpen(false)}
               />
               <aside
+                ref={mobileDrawerRef}
+                tabIndex={-1}
                 className={railClasses}
                 data-surface="dark"
                 data-rail-mode="mobile-drawer"

@@ -34,7 +34,7 @@
   border-radius: var(--r-pill);
   background: var(--line-2);
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color var(--dur-fast) var(--ease-out-quint);
 }
 
 /* 扩大纵向可点击热区到 44px */
@@ -60,12 +60,23 @@
 .thumb {
   width: 20px;
   height: 20px;
-  border-radius: 50%;
+  border-radius: var(--r-pill);
   background: var(--panel);
   box-shadow: var(--shadow-tab);
-  transition: transform 0.15s ease;
+  transition:
+    transform var(--dur-normal) var(--ease-spring),
+    width var(--dur-instant) var(--ease-out-quint);
 }
 
 .trackChecked .thumb {
-  transform: translateX(18px);
+  transform: translate3d(18px, 0, 0);
+}
+
+.track:active:not(:disabled) .thumb {
+  width: 23px;
+}
+
+.trackChecked:active:not(:disabled) .thumb {
+  transform: translate3d(15px, 0, 0);
+  width: 23px;
 }

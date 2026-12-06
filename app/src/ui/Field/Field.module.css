@@ -22,6 +22,20 @@
   color: var(--fg);
   font-size: var(--fs-body);
   line-height: 1.5;
+  transition:
+    border-color var(--dur-fast) var(--ease-out-quint),
+    box-shadow var(--dur-fast) var(--ease-out-quint),
+    background-color var(--dur-fast) var(--ease-out-quint);
+}
+
+.control:hover:not(:disabled):not(:focus) {
+  border-color: var(--fg-3);
+}
+
+.control:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .control:disabled {
@@ -42,6 +56,11 @@
 
 .controlError {
   border-color: var(--red);
+}
+
+.controlError:focus {
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 18%, transparent);
 }
 
 .hint {
