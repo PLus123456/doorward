@@ -223,6 +223,15 @@ export function compileLegacyScriptRunner(source) {
   let script = selectFeatures(source, new Set(features), { requireAll: false });
   script = replaceRequired(script, /^\s*console\.log\(argsval\[1\], argsval\[2\], argsval\[1\]\.charCodeAt\(argsval\[2\]\)\);\n/m, '');
   script = replaceRequired(script, ' } else { console.log(obj.toString(argsval[0])); }', ' }');
+  script = replaceRequired(script, 'setDialogMode(11, argsval[0], argsval[2], obj.xxStepDialogOk, argsval[1], obj);',
+    `// 发布版将脚本传入的标题和正文显示为纯文本，并保留换行。
+                            for (const [id, value] of [['id_dialogtitle', argsval[0]], ['id_dialogOptions', argsval[1]]]) {
+                                const text = document.createElement('span');
+                                text.style.whiteSpace = 'pre-wrap';
+                                text.textContent = value ?? '';
+                                Q(id).replaceChildren(text);
+                            }
+                            setDialogMode(11, null, argsval[2], obj.xxStepDialogOk, null, obj);`);
   script = '// amt-console：只注册构建版本所包含的脚本操作，输出由页面处理。\n' + script;
   new Script(script, { filename: 'amt-script-0.2.0.js' });
   return script;
