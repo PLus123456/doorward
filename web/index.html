@@ -5448,8 +5448,10 @@
         // Synchronize the Intel AMT clock
         function syncClockEx() {
             amtstack.AMT_TimeSynchronizationService_GetLowAccuracyTimeSynch(function (stack, name, response, status) {
-                if (status != 200) { messagebox('', "Failed to set time, status = " + status); return; }
-                if (response.Body['ReturnValue'] != 0) { messagebox('', "Failed to set time, error: " + response.Body['ReturnValueStr']); return; }
+                if (!firmwareMethodSucceeded(response, status)) {
+                    messageText('', firmwareErrorText(response, 'Unable to synchronize the AMT clock (' + status + ').'));
+                    return;
+                }
                 //var now = new Date(), Tm1 = Math.round((now.getTime() - (now.getTimezoneOffset() * 60000)) / 1000);
                 var now = new Date(), Tm1 = Math.round(now.getTime() / 1000);
                 amtstack.AMT_TimeSynchronizationService_SetHighAccuracyTimeSynch(response.Body['Ta0'], Tm1, Tm1, function () { amtstack.AMT_TimeSynchronizationService_GetLowAccuracyTimeSynch(processSystemTime); });
@@ -6164,7 +6166,7 @@
         //
 
         var subscriptionsFilters = null; // List of event filters
-        var subscriptionsListeners = null; // List of subscribers
+        var subscriptionRows = [];
 
         function PullEventSubscriptions() {
             if (subscriptionsFilters == null) { amtstack.Enum('CIM_FilterCollection', processEventSubscriptions0); }
@@ -6174,23 +6176,63 @@
         function processEventSubscriptions0(stack, name, responses, status) {
             if (status == 408 || status == 400) return;
             if (status && errcheck(status, stack)) return;
-            subscriptionsFilters = responses;
+            subscriptionsFilters = Array.isArray(responses) ? responses.filter(function (filter) {
+                return subscriptionKey(filter?.InstanceID) !== null && typeof filter?.CollectionName === 'string';
+            }) : [];
+        }
+
+        function subscriptionKey(value) {
+            if (typeof value === 'string') return value || null;
+            return Number.isSafeInteger(value) ? String(value) : null;
+        }
+
+        function subscriptionSelector(reference, selectorName) {
+            var selector = reference?.ReferenceParameters?.SelectorSet?.Selector;
+            var matches = (Array.isArray(selector) ? selector : [selector]).filter(function (item) {
+                return item?.['@Name'] === selectorName;
+            });
+            return matches.length === 1 ? subscriptionKey(matches[0].Value) : null;
         }
 
         function processEventSubscriptions1(stack, name, responses, status) {
-            if (status == 408 || status == 400) return;
-            if (status && errcheck(status, stack)) return;
-            if (status) QV('go22', true); // Show event subscription left panel option
-            if (responses) subscriptionsListeners = responses;
-            var c= 0, x = TableStart2() + '<tr><td class=r1 style=padding-left:15px><br>' + "Manage event subscribers." + '<br><br>';
-            for (var i in subscriptionsListeners['CIM_ListenerDestination']['responses']) {
-                var f = EscapeHtml(subscriptionsListeners['CIM_FilterCollectionSubscription']['responses'][i]['Filter']['ReferenceParameters']['SelectorSet']['Selector']['Value'].replace('(r)', '®'));
-                var r = subscriptionsListeners['CIM_ListenerDestination']['responses'][i];
-                var destination = EscapeHtml(r['Destination']);
-                x += '<div class=itemBar onclick="showSubscriptionDetails(' + i + ')"><div style=float:right></div><div style=padding-top:3px;overflow-x:hidden title="' + f + ' - ' + destination + '"><b>' + f + '</b> - ' + destination + '</div><div style=padding-top:3px></div></div>';
-                c++;
+            var listeners = responses?.CIM_ListenerDestination, subscriptions = responses?.CIM_FilterCollectionSubscription;
+            if ([status, listeners?.status, subscriptions?.status].includes(401)) { errcheck(401, stack); return; }
+            var haveListeners = listeners?.status === 200 && Array.isArray(listeners.responses);
+            var haveSubscriptions = subscriptions?.status === 200 && Array.isArray(subscriptions.responses);
+            if (!haveListeners && !haveSubscriptions && status && status !== 400 && status !== 408 && errcheck(status, stack)) return;
+            if (haveListeners || haveSubscriptions) QV('go22', true);
+
+            // 两个枚举的返回顺序相互独立。通过关联记录引用的监听器名称配对。
+            var unmatched = new Set(haveListeners ? listeners.responses.filter(Boolean) : []);
+            var listenersByName = new Map();
+            for (var listener of unmatched) {
+                var listenerName = subscriptionKey(listener.Name);
+                if (listenerName !== null) listenersByName.set(listenerName, listenersByName.has(listenerName) ? null : listener);
             }
-            if (c == 0) x += ('<div style=padding-left:15px><br><i>' + "No subscriptions found." + '</i></div><br>');
+            subscriptionRows = [];
+            for (var subscription of (haveSubscriptions ? subscriptions.responses : [])) {
+                if (!subscription) continue;
+                var listenerName = subscriptionSelector(subscription.Handler, 'Name');
+                var filter = subscriptionSelector(subscription.Filter, 'InstanceID');
+                var listener = listenersByName.get(listenerName);
+                unmatched.delete(listener);
+                subscriptionRows.push({ listener: listener, name: listenerName, filter: filter });
+            }
+            for (var listener of unmatched) {
+                subscriptionRows.push({ listener: listener, name: null, filter: null });
+            }
+
+            var x = TableStart2() + '<tr><td class=r1 style=padding-left:15px><br>' + "Manage event subscribers." + '<br><br>';
+            for (var i = 0; i < subscriptionRows.length; i++) {
+                var row = subscriptionRows[i];
+                var f = EscapeHtml(row.filter?.replace('(r)', '®') ?? 'Unknown');
+                var destination = EscapeHtml(row.listener?.Destination ?? 'Unknown');
+                x += '<div class=itemBar onclick="showSubscriptionDetails(' + i + ')"><div style=float:right></div><div style=padding-top:3px;overflow-x:hidden title="' + f + ' - ' + destination + '"><b>' + f + '</b> - ' + destination + '</div><div style=padding-top:3px></div></div>';
+            }
+            if (!subscriptionRows.length) {
+                var message = haveListeners && haveSubscriptions ? 'No subscriptions found.' : 'Unable to read all subscriptions.';
+                x += '<div style=padding-left:15px><br><i>' + message + '</i></div><br>';
+            }
             var y = '<div>&nbsp;' + AddRefreshButton('PullEventSubscriptions()');
             if (xxAccountAdminName) y += AddButton("New Subscription", 'newSubscriptionButton()');
             x += '<br><td class=r1>' + TableEnd(y + '</div>');
@@ -6199,26 +6241,27 @@
 
         var subscriptionDeliveryModes = { 2:"Push", 3:"Push with ACK", 4:"Events", 5:"Pull" };
         function showSubscriptionDetails(h) {
-            if (xxdialogMode) return;
-            var f = subscriptionsListeners['CIM_FilterCollectionSubscription']['responses'][h]['Filter']['ReferenceParameters']['SelectorSet']['Selector']['Value'].replace('(r)', '®');
-            var r = subscriptionsListeners['CIM_ListenerDestination']['responses'][h];
+            var row = subscriptionRows[h];
+            if (xxdialogMode || !row) return;
             var x = '<div style=text-align:left>';
-            x += addTextValue("Destination", r['Destination']);
-            x += addTextValue("Filter", f);
-            x += addHtmlValue("Delivery Mode", subscriptionDeliveryModes[r['DeliveryMode']]);
+            x += addTextValue("Destination", row.listener?.Destination ?? 'Unknown');
+            x += addTextValue("Filter", row.filter?.replace('(r)', '®') ?? 'Unknown');
+            x += addTextValue("Delivery Mode", subscriptionDeliveryModes[row.listener?.DeliveryMode] ?? 'Unknown');
             x += '</div>';
-            setDialogMode(11, "Subscription " + (h + 1), xxAccountAdminName?5:1, deleteSubscriptionButton, x, h);
+            var canDelete = xxAccountAdminName && row.listener && row.name !== null && row.filter !== null;
+            setDialogMode(11, "Subscription " + (h + 1), canDelete ? 5 : 1, deleteSubscriptionButton, x, row);
         }
 
-        function deleteSubscriptionButton(button, h) {
-            if (button != 2) return;
-            var name = subscriptionsListeners['CIM_ListenerDestination']['responses'][h]['Name'];
-            var filter = subscriptionsListeners['CIM_FilterCollectionSubscription']['responses'][h]['Filter']['ReferenceParameters']['SelectorSet']['Selector']['Value'];
+        function deleteSubscriptionButton(button, row) {
+            if (button !== 2 || !xxAccountAdminName || !subscriptionRows.includes(row) || !row.listener || row.name === null || row.filter === null) return;
+            // 选择器使用原值，构建 XML 请求时再做实体编码。
+            var name = EscapeHtml(row.name);
+            var filter = EscapeHtml(row.filter);
             amtstack.UnSubscribe('CIM_FilterCollectionSubscription', PullEventSubscriptions, null, 1, {'Filter':'<a:EndpointReference><a:Address>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address><a:ReferenceParameters><w:ResourceURI>http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_FilterCollection</w:ResourceURI><w:SelectorSet><w:Selector Name="InstanceID">' + filter + '</w:Selector></w:SelectorSet></a:ReferenceParameters></a:EndpointReference>', 'Handler':'<a:EndpointReference><a:Address>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address><a:ReferenceParameters><w:ResourceURI>http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_ListenerDestinationWSManagement</w:ResourceURI><w:SelectorSet><w:Selector Name="CreationClassName">CIM_ListenerDestinationWSMAN</w:Selector><w:Selector Name="Name">' + name + '</w:Selector><w:Selector Name="SystemCreationClassName">CIM_ComputerSystem</w:Selector><w:Selector Name="SystemName">Intel(r) AMT</w:Selector></w:SelectorSet></a:ReferenceParameters></a:EndpointReference>'});
         }
 
         function newSubscriptionButton() {
-            if (xxdialogMode || (subscriptionsFilters == null)) return;
+            if (xxdialogMode || !subscriptionsFilters?.length) return;
             var x = '';
             x += '<div style=height:26px;margin-top:4px><select id=subtype style=float:right;width:260px><option value=Push>' + "Push" + '</option><option value=PushWithAck>' + "Push with ACK" + '</option></select><div style=padding-top:4px>' + "Type" + '</div></div>';
             x += '<div style=height:26px;margin-top:4px><select id=subfilter style=float:right;width:260px>';
@@ -6569,7 +6612,7 @@
             // ###END###{CertificateManager}
             // ###BEGIN###{!CertificateManager}
             var input = '<input id=certopen onchange=addCertButtonUpdate() type=file style=float:right;width:260px accept=".cer,.pem">';
-            if (xxDragDropCertFiles) { input = '<input style=float:right;width:260px readonly disabled value="' + xxDragDropCertFiles[0].name + '">'; }
+            if (xxDragDropCertFiles) { input = '<input style=float:right;width:260px readonly disabled value="' + EscapeHtml(xxDragDropCertFiles[0].name) + '">'; }
             x += '<div style=height:26px;margin-top:4px>' + input + '<div style=padding-top:4px>' + "Certificate file" + '</div></div>';
             // ###END###{!CertificateManager}
             x += '<div style=height:26px;margin-top:4px><select id=certtype style=float:right;width:260px><option value=1>' + "Trusted Root Certificate" + '</option><option value=0>' + "Chain Certificate" + '</option></select><div style=padding-top:4px>' + "Certificate type" + '</div></div>';
@@ -6693,7 +6736,7 @@
 
             // ###BEGIN###{!CertificateManager}
             var x = '', input = '<input id=certopen type=file style=float:right;width:230px onchange=issueCertButtonUpdate() accept=".p12">';
-            if (xxDragDropCertFiles) { input = '<input style=float:right;width:230px readonly disabled value="' + xxDragDropCertFiles[0].name + '">'; }
+            if (xxDragDropCertFiles) { input = '<input style=float:right;width:230px readonly disabled value="' + EscapeHtml(xxDragDropCertFiles[0].name) + '">'; }
             x += '<div styleheight:26px;margin-top:14px>' + input + '<div style=padding-top:4px>Certificate file</div></div>';
             x += '<div style=height:26px;margin-top:4px><input onkeyup=issueCertButtonUpdate() id=certopenpass type=password autocomplete=off style=float:right;width:230px><div style=padding-top:4px>' + "Certificate password" + '</div></div>';
             // ###END###{!CertificateManager}
@@ -6787,11 +6830,14 @@
         }
 
         function GenerateKeyPairResponse(stack, serviceName, response, status) {
-            if (status != 200) { messagebox("Issue Certificate", "Failed to generate key pair. Status: " + status); return; }
-            if (response.Body['ReturnValue'] != 0) { messagebox("Issue Certificate", "Failed to generate key pair, " + response.Body['ReturnValueStr']); return; }
+            var key = response?.Body?.KeyPair?.ReferenceParameters?.SelectorSet?.Selector?.Value;
+            if (!firmwareMethodSucceeded(response, status) || typeof key !== 'string' || !key) {
+                messageText("Issue Certificate", firmwareErrorText(response, 'Unable to generate a key pair (' + status + ').'));
+                return;
+            }
 
             // Get the new key pair
-            amtstack.Enum('AMT_PublicPrivateKeyPair', GenerateKeyPairResponse2, response.Body['KeyPair']['ReferenceParameters']['SelectorSet']['Selector']['Value']);
+            amtstack.Enum('AMT_PublicPrivateKeyPair', GenerateKeyPairResponse2, key);
         }
 
         function GenerateKeyPairResponse2(stack, serviceName, response, status, tag) {
@@ -6830,12 +6876,27 @@
         }
 
         function GenerateKeyPairResponse4(stack, serviceName, response, status) {
-            if (status != 200) { messagebox("Issue Certificate", "Failed to generate key pair. Status: " + status); return; }
+            if (!firmwareMethodSucceeded(response, status)) {
+                messageText("Issue Certificate", firmwareErrorText(response, 'Unable to add the signed certificate (' + status + ').'));
+                return;
+            }
             PullCertificates();
         }
 
-        function certificateAdded(stack, serviceName, response, status) { if (status != 200 || response.Body['ReturnValue'] != 0) { messagebox("Add Certificate", "Unable to add certificate, error " + (status != 200 ? status : response.Body['ReturnValueStr'])); } else PullCertificates(); }
-        function certificateRemoved(stack, serviceName, header, status) { if (status != 200) { messagebox("Remove Certificate", "Unable to remove certificate, error " + status); } else PullCertificates(); }
+        function certificateAdded(stack, serviceName, response, status) {
+            if (!firmwareMethodSucceeded(response, status)) {
+                messageText("Add Certificate", firmwareErrorText(response, 'Unable to add the certificate (' + status + ').'));
+                return;
+            }
+            PullCertificates();
+        }
+        function certificateRemoved(stack, serviceName, response, status) {
+            if (status != 200) {
+                messageText("Remove Certificate", firmwareErrorText(response, 'Unable to remove the certificate (' + status + ').'));
+                return;
+            }
+            PullCertificates();
+        }
 
         function getInputElement(id) { var allelements = document.getElementsByTagName('input'); for (t = 0; t < allelements.length; t++) { if (allelements[t].id == id) return allelements[t]; } }
         function getSelectElement(id) { var allelements = document.getElementsByTagName('select'); for (t = 0; t < allelements.length; t++) { if (allelements[t].id == id) return allelements[t]; } }
@@ -6926,8 +6987,10 @@
             if (r >= 2) {
                 setTlsSecurityPendingCalls++;
                 amtstack.AMT_TimeSynchronizationService_GetLowAccuracyTimeSynch(function (stack, name, response, status) {
-                    if (status != 200) { messagebox('', "Failed to set time, status = " + status); return; }
-                    if (response.Body['ReturnValue'] != 0) { messagebox('', "Failed to set time, error: " + response.Body['ReturnValueStr']); return; }
+                    if (!firmwareMethodSucceeded(response, status)) {
+                        messageText("TLS Settings", firmwareErrorText(response, 'Unable to synchronize the AMT clock (' + status + ').'));
+                        return;
+                    }
                     //var now = new Date(), Tm1 = Math.round((now.getTime() - (now.getTimezoneOffset() * 60000)) / 1000);
                     var now = new Date(), Tm1 = Math.round(now.getTime() / 1000);
                     amtstack.AMT_TimeSynchronizationService_SetHighAccuracyTimeSynch(response.Body['Ta0'], Tm1, Tm1, function () { setTlsSecurityResponse(); });
@@ -6952,9 +7015,9 @@
         }
 
         function setTlsSecurityResponse(stack, name, response, status) {
-            if (stack) {
-                if (status != 200) { messagebox('', "Failed to set TLS security, status = " + status); return; }
-                if (response.Body['ReturnValueStr'] && !methodcheck(response)) return;
+            if (stack && !firmwareWriteSucceeded(response, status)) {
+                messageText("TLS Settings", firmwareErrorText(response, 'Unable to apply TLS settings (' + status + ').'));
+                return;
             }
 
             // Check if all the calls are done & perform a commit
@@ -6962,8 +7025,10 @@
         }
 
         function setTlsSecurityResponse2(stack, name, response, status) {
-            if (status != 200) { messagebox('', "Failed to set TLS security, status = " + status); return; }
-            if (response.Body['ReturnValue'] != 0) { messagebox('', "Failed to set TLS security, error: " + response.Body['ReturnValueStr']); return; }
+            if (!firmwareMethodSucceeded(response, status)) {
+                messageText("TLS Settings", firmwareErrorText(response, 'Unable to commit TLS settings (' + status + ').'));
+                return;
+            }
             setTimeout(setTlsSecurityResponse3, 2000);
         }
 
@@ -10127,9 +10192,11 @@
         }
 
         function editEnvironmentDetectionDlg2(stack, name, response, status) {
-            if (status != 200) { messagebox("Environment Detection", format("Failed to add server, status {0}", status)); }
-            else if ((response.Body['ReturnValue']) && (response.Body['ReturnValue'] != 0)) { messagebox("Environment Detection", response.Body.ReturnValueStr.replace(/_/g, ' ')); }
-            else { PullRemoteAccess(); }
+            if (!firmwareWriteSucceeded(response, status)) {
+                messageText("Environment Detection", firmwareErrorText(response, 'Unable to update environment detection (' + status + ').'));
+                return;
+            }
+            PullRemoteAccess();
         }
 
         function edInputChg() {
@@ -10258,13 +10325,11 @@
         }
 
         function AddRemoteAccessProxyOk2(stack, name, response, status) {
-            if (status != 200) {
-                messagebox("Add Proxy Server", "Failed to add proxy, status " + status);
-            } else if (response.Body['ReturnValue'] != 0) {
-                messagebox("Add Proxy Server", response.Body.ReturnValueStr.replace(/_/g, ' '));
-            } else {
-                PullRemoteAccess();
+            if (!firmwareMethodSucceeded(response, status)) {
+                messageText("Add Proxy Server", firmwareErrorText(response, 'Unable to add the proxy server (' + status + ').'));
+                return;
             }
+            PullRemoteAccess();
         }
 
         function AddRemoteAccessServer() {
@@ -10308,13 +10373,11 @@
         }
 
         function AddRemoteAccessServerOk2(stack, name, response, status) {
-            if (status != 200) {
-                messagebox("Add Internet Server", format("Failed to add server, status {0}", status));
-            } else if (response.Body['ReturnValue'] != 0) {
-                messagebox("Add Internet Server", response.Body.ReturnValueStr.replace(/_/g, ' '));
-            } else {
-                PullRemoteAccess();
+            if (!firmwareMethodSucceeded(response, status)) {
+                messageText("Add Internet Server", firmwareErrorText(response, 'Unable to add the remote server (' + status + ').'));
+                return;
             }
+            PullRemoteAccess();
         }
 
         function AddRemoteAccessServerUpdate() {
@@ -11582,7 +11645,7 @@
             if (!file) {
                 x += '<br><div style=height:20px><input type=file id=mstoragefile style=float:right;width:240px onchange=SetStorageName()><div>Upload file</div></div>';
             } else {
-                x += '<br><div style=height:20px><input id=mstoragefile style=float:right;width:240px readonly disabled=disabled value="' + filename + '" ><div>' + "Upload file" + '</div></div>';
+                x += '<br><div style=height:20px><input id=mstoragefile style=float:right;width:240px readonly disabled=disabled value="' + EscapeHtml(filename) + '" ><div>' + "Upload file" + '</div></div>';
             }
             x += '<br><div style=height:16px><input id=mstoragevendor placeholder="' + "Vendor" + '" list=mstoragevendorlist maxlength=11 style=float:right;width:240px><div>' + "Vendor name" + '</div></div>';
             x += '<br><div style=height:16px><input id=mstorageapplication placeholder="' + "App" + '" list=mstorageapplicationlist maxlength=11 style=float:right;width:240px><div>' + "Application name" + '</div></div>';
@@ -11812,8 +11875,11 @@
             if (alrm == undefined) {
                 wsstack.ExecMethodXml(amtstack.CompleteName('AMT_AlarmClockService'), 'AddAlarm', tpl,
                     function (ws, resuri, response, status) {
-                        if (status != 200) { messagebox("Add alarm", format("Failed to add alarm. Status: {0}.<br/>Verify the alarm is for a future time.", status)); return; }
-                        if (response.Body['ReturnValue'] != 0) { messagebox("Add alarm", format("Failed to add alarm {0}.<br/>Verify the alarm is for a future time.", EscapeHtml(response.Body['ReturnValueStr']))); return; }
+                        if (!firmwareMethodSucceeded(response, status)) {
+                            var message = firmwareErrorText(response, 'Unable to add the alarm (' + status + ').');
+                            messageText("Add alarm", message + ' Verify the alarm is for a future time.');
+                            return;
+                        }
                         PullAlarms();
                     }
                 );
@@ -13837,6 +13903,23 @@
             // ###END###{SessionRecording}
         }
         function messagebox(t, m) { QH('id_dialogMessage', m); setDialogMode(1, t, 1); }
+        function messageText(t, m) { Q('id_dialogMessage').textContent = m; setDialogMode(1, t, 1); }
+        function firmwareErrorText(response, fallback) {
+            var message = response?.Body?.ReturnValueStr;
+            if (typeof message !== 'string' || !message.trim()) message = response?.Header?.WsmanError;
+            return typeof message === 'string' && message.trim() ? message.replace(/_/g, ' ') : fallback;
+        }
+        function firmwareMethodSucceeded(response, status) {
+            var code = response?.Body?.ReturnValue;
+            return status === 200 && response?.Header?.Method !== 'Fault' && response?.Header?.WsmanError === undefined && (code === 0 || code === '0');
+        }
+        function firmwareWriteSucceeded(response, status) {
+            // WS-Man Put/Create 返回表示对象，成功时可以没有方法返回码。
+            var body = response?.Body;
+            if (status !== 200 || !body || typeof body !== 'object' || Array.isArray(body) || response.Header?.Method === 'Fault' || response.Header?.WsmanError !== undefined) return false;
+            if (body.ReturnValue === undefined) return body.ReturnValueStr === undefined;
+            return firmwareMethodSucceeded(response, status);
+        }
         function statusbox(t, m) { QH('id_dialogMessage', m); setDialogMode(1, t); }
 
         //
@@ -14029,7 +14112,14 @@
         function addOption(q, t, i) { var option = document.createElement('option'); option.text = t; option.value = i; Q(q).add(option); }
         function addDisabledOption(q, t, i) { var option = document.createElement('option'); option.text = t; option.value = i; option.disabled = 1; Q(q).add(option); }
         function passwordcheck(p) { if (p.length < 8) return false; var upper = 0, lower = 0, number = 0, nonalpha = 0; for (var i in p) { var c = p.charCodeAt(i); if ((c > 64) && (c < 91)) { upper = 1; } else if ((c > 96) && (c < 123)) { lower = 1; } else if ((c > 47) && (c < 58)) { number = 1; } else { nonalpha = 1; } } return ((upper + lower + number + nonalpha) == 4); }
-        function methodcheck(r) { if (r && r != null && r.Body && r.Body['ReturnValue'] != 0) { messagebox("Call Error", EscapeHtml(r.Header['Method'] + ': ' + (r.Body.ReturnValueStr + '').replace('_', ' '))); return true; } return false; }
+        function methodcheck(response) {
+            var body = response?.Body, header = response?.Header;
+            if (body?.ReturnValue === undefined && body?.ReturnValueStr === undefined && header?.WsmanError === undefined) return false;
+            if (firmwareMethodSucceeded(response, 200)) return false;
+            var method = typeof header?.Method === 'string' ? header.Method + ': ' : '';
+            messageText("Call Error", method + firmwareErrorText(response, 'The device could not complete the request.'));
+            return true;
+        }
         function TableStart() { return '<table class=\'log1 us\' cellpadding=0 cellspacing=0 style=width:100%;border-radius:8px><tr><td width=200px><p><td>'; }
         function TableStart2() { return '<table class=\'log1 us\' cellpadding=0 cellspacing=0 style=width:100%;border-radius:8px><tr><td><p><td>'; }
         function TableEntry(n, v) { return '<tr><td class=r1><p>' + n + '<td class=r1>' + v; }

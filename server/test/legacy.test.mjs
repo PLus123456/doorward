@@ -212,13 +212,13 @@ test('高级页转义订阅显示内容和有引号的属性，名称编辑仍�
   const { context, element } = await legacyRenderingFixture();
   const label = '运维 &amp; "事件"';
   const escaped = '运维 &amp;amp; &quot;事件&quot;';
-  context.subscriptionsListeners = {
-    CIM_ListenerDestination: { responses: [{ Destination: label, DeliveryMode: 2 }] },
-    CIM_FilterCollectionSubscription: { responses: [{
-      Filter: { ReferenceParameters: { SelectorSet: { Selector: { Value: `Intel(r) ${label}` } } } },
+  context.processEventSubscriptions1(null, null, {
+    CIM_ListenerDestination: { status: 200, responses: [{ Name: 'listener-1', Destination: label, DeliveryMode: 2 }] },
+    CIM_FilterCollectionSubscription: { status: 200, responses: [{
+      Filter: subscriptionReference('InstanceID', `Intel(r) ${label}`),
+      Handler: subscriptionReference('Name', 'listener-1'),
     }] },
-  };
-  context.processEventSubscriptions1();
+  }, 200);
   assert.ok(element('id_TableEventSubscriptions').innerHTML.includes(
     `title="Intel® ${escaped} - ${escaped}"><b>Intel® ${escaped}</b> - ${escaped}`));
   context.showSubscriptionDetails(0);
@@ -235,6 +235,115 @@ test('高级页转义订阅显示内容和有引号的属性，名称编辑仍�
   context.amtsysstate = { AMT_GeneralSettings: { response: { HostName: label, DomainName: 'example.invalid' } } };
   context.showEditNameDlg(1);
   assert.equal(element('d11name').value, `${label}.example.invalid`);
+});
+
+function subscriptionReference(name, value) {
+  return { ReferenceParameters: { SelectorSet: { Selector: { '@Name': name, Value: value } } } };
+}
+
+test('订阅列表按命名引用关联，缺失或过期的记录不能删除', async () => {
+  const { context, element } = await legacyRenderingFixture();
+  const removed = [];
+  context.xxAccountAdminName = 'fixture';
+  context.amtstack = { UnSubscribe: (object, callback, tag, priority, selectors) => removed.push(selectors) };
+  const listings = {
+    CIM_ListenerDestination: { status: 200, responses: [
+      { Name: 'listener-2', Destination: 'Second', DeliveryMode: 2 },
+      { Name: 'listener-1', Destination: 'First', DeliveryMode: 3 },
+      { Name: 'listener-3', Destination: 'Third', DeliveryMode: 2 },
+      { Name: 'listener-4', Destination: 'Fourth', DeliveryMode: 2 },
+      { Name: 'listener-4', Destination: 'Fourth again', DeliveryMode: 2 },
+    ] },
+    CIM_FilterCollectionSubscription: { status: 200, responses: [
+      { Handler: subscriptionReference('Name', 'listener-1'), Filter: subscriptionReference('InstanceID', 'first-filter') },
+      { Handler: subscriptionReference('Name', 'listener-2'), Filter: subscriptionReference('InstanceID', 'second-filter') },
+      { Handler: subscriptionReference('Name', 'listener-3') },
+      { Filter: subscriptionReference('InstanceID', 'unmatched-filter') },
+      { Handler: subscriptionReference('Name', 'listener-4'), Filter: subscriptionReference('InstanceID', 'ambiguous-filter') },
+    ] },
+  };
+  context.processEventSubscriptions1(null, null, listings, 200);
+  const rows = element('id_TableEventSubscriptions').innerHTML;
+  assert.match(rows, /<b>first-filter<\/b> - First/);
+  assert.match(rows, /<b>second-filter<\/b> - Second/);
+  assert.match(rows, /<b>unmatched-filter<\/b> - Unknown/);
+  assert.match(rows, /<b>Unknown<\/b> - Third/);
+  assert.match(rows, /<b>ambiguous-filter<\/b> - Unknown/);
+  for (const row of [2, 3, 4]) {
+    context.xxdialogMode = 0;
+    context.showSubscriptionDetails(row);
+    assert.equal(context.xxdialogButtons, 1);
+    context.deleteSubscriptionButton(2, context.xxdialogTag);
+  }
+  assert.deepEqual(removed, []);
+
+  context.xxdialogMode = 0;
+  context.showSubscriptionDetails(0);
+  assert.equal(context.xxdialogButtons, 5);
+  const selected = context.xxdialogTag;
+  context.deleteSubscriptionButton(2, selected);
+  assert.equal(removed.length, 1);
+  assert.match(removed[0].Filter, /Name="InstanceID">first-filter<\/w:Selector>/);
+  assert.match(removed[0].Handler, /Name="Name">listener-1<\/w:Selector>/);
+
+  context.xxdialogMode = 0;
+  context.showSubscriptionDetails(1);
+  assert.equal(context.xxdialogButtons, 5);
+  context.deleteSubscriptionButton(2, context.xxdialogTag);
+  assert.equal(removed.length, 2);
+  assert.match(removed[1].Filter, /Name="InstanceID">second-filter<\/w:Selector>/);
+  assert.match(removed[1].Handler, /Name="Name">listener-2<\/w:Selector>/);
+
+  context.processEventSubscriptions1(null, null, { CIM_ListenerDestination: listings.CIM_ListenerDestination }, 400);
+  assert.match(element('id_TableEventSubscriptions').innerHTML, /<b>Unknown<\/b> - First/);
+  context.deleteSubscriptionButton(2, selected);
+  assert.equal(removed.length, 2);
+});
+
+test('固件错误按纯文本显示，缺失或无效的回复显示操作失败', async () => {
+  const { context, element } = await legacyRenderingFixture();
+  const message = '运维 &amp; "提交" < 2';
+  let refreshes = 0;
+  context.PullRemoteAccess = () => { refreshes++; };
+  context.editEnvironmentDetectionDlg2(null, null, { Body: { ReturnValueStr: message } }, 200);
+  assert.equal(element('id_dialogMessage').textContent, message);
+  assert.equal(element('id_dialogMessage').innerHTML, undefined);
+  context.editEnvironmentDetectionDlg2(null, null, { Body: { ReturnValue: false, ReturnValueStr: 5 } }, 200);
+  assert.match(element('id_dialogMessage').textContent, /Unable to update environment detection/);
+  context.editEnvironmentDetectionDlg2(null, null, null, 200);
+  assert.match(element('id_dialogMessage').textContent, /Unable to update environment detection/);
+  context.editEnvironmentDetectionDlg2(null, null, { Body: 'unexpected body' }, 200);
+  assert.match(element('id_dialogMessage').textContent, /Unable to update environment detection/);
+  assert.equal(refreshes, 0);
+  context.editEnvironmentDetectionDlg2(null, null, { Body: { DetectionStrings: 'example.invalid' } }, 200);
+  assert.equal(refreshes, 1);
+
+  const fault = { Header: { WsmanError: message } };
+  context.AddRemoteAccessProxyOk2(null, null, fault, 400);
+  assert.equal(element('id_dialogMessage').textContent, message);
+  context.certificateAdded(null, null, { Body: { ReturnValue: [] } }, 200);
+  assert.match(element('id_dialogMessage').textContent, /Unable to add the certificate/);
+  context.setTlsSecurityResponse2(null, null, { Body: { ReturnValueStr: message } }, 200);
+  assert.equal(element('id_dialogMessage').textContent, message);
+});
+
+test('拖入文件名只作为属性值显示，操作继续使用原始文件', async () => {
+  const { context, element } = await legacyRenderingFixture();
+  const filename = '运维 & "证书".pem';
+  const escaped = '运维 &amp; &quot;证书&quot;.pem';
+  const file = { name: filename };
+  context.xxAccountAdminName = 'fixture';
+  context.getInputElement = (id) => id === 'certopen' ? null : element(id);
+  for (const openDialog of [context.addCertButton, context.issueCertButton]) {
+    context.xxdialogMode = 0;
+    openDialog([file]);
+    assert.ok(element('id_dialogOptions').innerHTML.includes(`value="${escaped}"`));
+    assert.equal(context.xxDragDropCertFiles[0], file);
+  }
+  context.xxdialogMode = 0;
+  context.UploadToStorage(file, filename);
+  assert.ok(element('id_dialogOptions').innerHTML.includes(`value="${escaped}"`));
+  assert.equal(context.xxdialogTag, file);
 });
 
 test('外置事件绑定只解析已登记的界面动作和参数', () => {
