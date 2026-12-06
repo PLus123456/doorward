@@ -22,7 +22,8 @@ import type {
   User,
   UserInput,
 } from '@contract';
-import { apiFetch, setCsrfToken } from './client';
+import { apiFetch, assertCurrentSession, getSessionVersion, setCsrfToken } from './client';
+import { announceSessionChange } from './sessionChannel';
 
 export interface AuditQuery {
   page?: number;
@@ -37,6 +38,10 @@ interface ReadOptions {
   signal?: AbortSignal;
 }
 
+interface SessionReadOptions extends ReadOptions {
+  reconcile?: boolean;
+}
+
 interface DeviceLogQuery extends ReadOptions {
   page?: number;
   pageSize?: number;
@@ -46,7 +51,7 @@ export interface Api {
   login(input: { username: string; password: string }): Promise<LoginStep>;
   submitTotp(input: { code: string } | { recoveryCode: string }): Promise<{ next: 'done' }>;
   logout(): Promise<void>;
-  getSession(options?: ReadOptions): Promise<SessionInfo>;
+  getSession(options?: SessionReadOptions): Promise<SessionInfo>;
   touchSession(): Promise<void>;
   reauth(
     input: { password: string; code: string } | { password: string; recoveryCode: string },
@@ -100,22 +105,27 @@ function buildQuery(params?: Record<string, string | number | undefined>): strin
 }
 
 export const realApi: Api = {
-  login(input) {
-    return apiFetch<LoginStep>('/api/auth/login', {
+  async login(input) {
+    const step = await apiFetch<LoginStep>('/api/auth/login', {
       method: 'POST',
       body: input,
       skipCsrf: true,
       skipAuthRedirect: true,
     });
+    // 密码通过后，服务端也会在要求两步验证时清除原会话 Cookie。
+    if (step.next === 'done' || step.next === 'totp') announceSessionChange();
+    return step;
   },
 
-  submitTotp(input) {
-    return apiFetch<{ next: 'done' }>('/api/auth/totp', {
+  async submitTotp(input) {
+    const step = await apiFetch<{ next: 'done' }>('/api/auth/totp', {
       method: 'POST',
       body: input,
       skipCsrf: true,
       skipAuthRedirect: true,
     });
+    if (step.next === 'done') announceSessionChange();
+    return step;
   },
 
   async logout() {
@@ -124,12 +134,18 @@ export const realApi: Api = {
       requireLogoutConfirmation: true,
     });
     setCsrfToken(null);
+    announceSessionChange();
   },
 
   async getSession(options) {
-    const res = await apiFetch<SessionInfo>('/api/session', options);
+    const version = getSessionVersion();
+    const res = await apiFetch<SessionInfo>('/api/session', {
+      signal: options?.signal,
+      skipAuthRedirect: options?.reconcile,
+    });
     options?.signal?.throwIfAborted();
-    setCsrfToken(res.csrfToken);
+    assertCurrentSession(version);
+    if (!options?.reconcile) setCsrfToken(res.csrfToken);
     return res;
   },
 
@@ -148,11 +164,12 @@ export const realApi: Api = {
     });
   },
 
-  changePassword(input) {
-    return apiFetch<void>('/api/account/password', {
+  async changePassword(input) {
+    await apiFetch<void>('/api/account/password', {
       method: 'POST',
       body: input,
     });
+    announceSessionChange();
   },
 
   setupTotp() {
@@ -161,18 +178,21 @@ export const realApi: Api = {
     });
   },
 
-  enableTotp(input) {
-    return apiFetch<{ recoveryCodes: string[] }>('/api/account/totp/enable', {
+  async enableTotp(input) {
+    const result = await apiFetch<{ recoveryCodes: string[] }>('/api/account/totp/enable', {
       method: 'POST',
       body: input,
     });
+    announceSessionChange();
+    return result;
   },
 
-  disableTotp(input) {
-    return apiFetch<void>('/api/account/totp/disable', {
+  async disableTotp(input) {
+    await apiFetch<void>('/api/account/totp/disable', {
       method: 'POST',
       body: input,
     });
+    announceSessionChange();
   },
 
   listMySessions() {

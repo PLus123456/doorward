@@ -147,7 +147,7 @@ it.each([
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it('普通 API 继续将代理 HTML 401 识别为未登录', async () => {
+it('普通 API 的代理 HTML 401 不应宣告会话失效', async () => {
   const onUnauthorized = vi.fn();
   const request = vi.fn<typeof fetch>().mockResolvedValue(
     new Response('<h1>Authentication required</h1>', {
@@ -158,7 +158,7 @@ it('普通 API 继续将代理 HTML 401 识别为未登录', async () => {
   setAuthHandlers({ onUnauthorized });
   vi.stubGlobal('fetch', request);
 
-  await expect(realApi.getSession()).rejects.toMatchObject({ status: 401, error: 'unauthenticated' });
-  expect(onUnauthorized).toHaveBeenCalledOnce();
+  await expect(realApi.getSession()).rejects.toMatchObject({ status: 401, error: 'unexpected_response' });
+  expect(onUnauthorized).not.toHaveBeenCalled();
   expect(request.mock.calls[0]?.[1]?.redirect).toBeUndefined();
 });

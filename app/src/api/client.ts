@@ -38,6 +38,7 @@ export function isReauthCancelledError(err: unknown): boolean {
 }
 
 let csrfToken: string | null = null;
+let sessionVersion = 0;
 
 /** 设置当前会话的 CSRF token */
 export function setCsrfToken(token: string | null): void {
@@ -47,6 +48,19 @@ export function setCsrfToken(token: string | null): void {
 /** 获取当前保存的 CSRF token */
 export function getCsrfToken(): string | null {
   return csrfToken;
+}
+
+export function clearLocalApiSession(): void {
+  sessionVersion += 1;
+  csrfToken = null;
+}
+
+export function getSessionVersion(): number {
+  return sessionVersion;
+}
+
+export function assertCurrentSession(version: number): void {
+  if (version !== sessionVersion) throw new DOMException('会话已变化', 'AbortError');
 }
 
 export interface AuthHandlers {
@@ -118,15 +132,16 @@ export interface ApiFetchOptions {
   requireLogoutConfirmation?: boolean;
 }
 
+function isJsonResponse(response: Response): boolean {
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0];
+  return contentType?.trim().toLowerCase() === 'application/json';
+}
+
 /** 只接受原退出接口的明确确认。 */
 async function confirmsLogout(response: Response): Promise<boolean> {
   if (response.redirected) return false;
   if (response.status === 204) return true;
-
-  const contentType = response.headers.get('content-type')?.split(';', 1)[0];
-  if (response.status !== 401 || contentType?.trim().toLowerCase() !== 'application/json') {
-    return false;
-  }
+  if (response.status !== 401 || !isJsonResponse(response)) return false;
 
   try {
     const error = (await response.json()) as Partial<ApiError> | null;
@@ -140,6 +155,7 @@ async function confirmsLogout(response: Response): Promise<boolean> {
 export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): Promise<T> {
   const { signal } = options;
   signal?.throwIfAborted();
+  const requestSessionVersion = getSessionVersion();
   const method = (options.method ?? 'GET').toUpperCase();
   const headers: Record<string, string> = {};
 
@@ -190,13 +206,15 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
       parsed = null;
     }
     signal?.throwIfAborted();
+    assertCurrentSession(requestSessionVersion);
 
+    const explicitCode = typeof parsed?.error === 'string' && parsed.error
+      ? parsed.error
+      : undefined;
     const errorCode =
-      typeof parsed?.error === 'string' && parsed.error
-        ? parsed.error
-        : res.status === 401
-          ? 'unauthenticated'
-          : 'internal';
+      res.status === 401 && (!isJsonResponse(res) || !explicitCode)
+        ? 'unexpected_response'
+        : explicitCode ?? 'internal';
     const message =
       typeof parsed?.message === 'string' && parsed.message
         ? parsed.message
@@ -225,6 +243,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     ) {
       const verified = await requestReauth();
       signal?.throwIfAborted();
+      assertCurrentSession(requestSessionVersion);
       if (verified) {
         return apiFetch<T>(path, { ...options, skipReauth: true });
       }

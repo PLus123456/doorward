@@ -1,0 +1,13 @@
+:global(body[data-amt-session-verifying]) > :not(.verification),
+:global(body[data-amt-session-verifying]) > :not(.verification) * {
+  visibility: hidden !important;
+}
+
+.verification {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
