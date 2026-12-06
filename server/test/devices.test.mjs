@@ -331,7 +331,8 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
   assert.deepEqual(operations.map(entry => entry.details.phase), ['result', 'requested']);
   assert.equal(operations[0].details.operationId, operations[1].details.operationId);
   assert.ok(records.some(entry => entry.type === 'power' && !entry.ok && entry.details.error === 'amt_auth_failed'));
-  const deviceUpdates = records.filter(entry => entry.type === 'device.update').flatMap(entry => entry.details.changes);
+  const deviceUpdates = records.filter(entry => entry.type === 'device.update' && entry.details.phase === 'result')
+    .flatMap(entry => entry.details.changes);
   assert.ok(deviceUpdates.some(change => change.field === 'note' && change.before === '' && change.after === '仅改备注'));
   assert.deepEqual(deviceUpdates.filter(change => change.field === 'amtPassword'), [
     { field: 'amtPassword', changed: true }, { field: 'amtPassword', changed: true },
@@ -340,6 +341,42 @@ test('真实设备接口经过认证、保险箱、目标复核和假 AMT，权�
     const content = readFileSync(join(dataDir, file), 'utf8');
     for (const secret of [amtPassword, wrongPassword]) assert.ok(!content.includes(secret), '设备凭据出现在持久化文件内');
   }
+});
+
+test('电源派发使用当前会话和角色，拒绝时假 AMT 状态不变', async t => {
+  const { app, admin, addRole, host, username, amtPassword } = await fixture(t);
+  const { audit, store } = app.runtime;
+  const created = await admin('POST', '/api/devices', { name: '演示设备', host, amtUser: username, amtPassword });
+  assert.equal(created.status, 201);
+  const path = '/api/devices/' + created.data.id;
+  await waitForPower(admin, 'on');
+  const operator = await addRole('operator');
+  const { user } = (await operator('GET', '/api/session')).data;
+
+  const originalRecord = audit.record;
+  async function changeBeforeDispatch(change) {
+    audit.record = record => {
+      const saved = originalRecord(record);
+      if (record.type === 'power' && record.details.phase === 'requested') store.update(change);
+      return saved;
+    };
+    try {
+      return await operator('POST', path + '/power', { action: 'off-hard' });
+    } finally {
+      audit.record = originalRecord;
+    }
+  }
+
+  const roleDenied = await changeBeforeDispatch(state => { state.users.find(row => row.id === user.id).role = 'viewer'; });
+  assert.equal(roleDenied.status, 403);
+  assert.equal(roleDenied.data.error, 'forbidden');
+  store.update(state => { state.users.find(row => row.id === user.id).role = 'operator'; });
+  const sessionDenied = await changeBeforeDispatch(state => {
+    state.sessions = state.sessions.filter(row => row.userId !== user.id);
+  });
+  assert.equal(sessionDenied.status, 401);
+  assert.equal(sessionDenied.data.error, 'unauthenticated');
+  assert.equal((await admin('GET', path + '?fresh=1')).data.power.state, 'on');
 });
 
 test('后台只读电源，凭据被拒后跨重启暂停，手动测试或改凭据才恢复', async t => {

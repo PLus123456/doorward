@@ -1,3 +1,4 @@
+import { auditStateChange } from './audit-operation.mjs';
 import { ApiError } from './errors.mjs';
 import {
   assertStrongPassword, clearAccountLoginLimits, invalidateUser, newUser,
@@ -12,11 +13,11 @@ function findAccount(state, username) {
   return user;
 }
 
-function recordChange(audit, type, action, username, summary, context = {}) {
-  audit.record({
-    type, user: null, ip: '本机', ok: true, summary: `root ${summary}`,
-    details: { actor: 'root', username, action, via: 'local', ...context },
-  });
+function auditLocalChange(audit, type, action, username, summary, apply, context) {
+  const record = (type, summary, ok, details) => audit.record({ type, user: null, ip: '本机', ok, summary, details });
+  return auditStateChange(record, {
+    type, summary: `root ${summary}`, details: { actor: 'root', username, action, via: 'local', ...context },
+  }, apply);
 }
 
 async function passwordHashFor(username, readPassword) {
@@ -32,11 +33,10 @@ export async function createLocalAdmin({ store, audit }, { username, displayName
   };
   assertAvailable(store.state);
   const passwordHash = await passwordHashFor(input.username, readPassword);
-  store.update(state => {
-    assertAvailable(state);
+  assertAvailable(store.state);
+  auditLocalChange(audit, 'user.create', 'create-admin', input.username, '通过本地恢复命令创建管理员', () => store.update(state => {
     state.users.push(newUser(input, passwordHash, Date.now(), false));
-  });
-  recordChange(audit, 'user.create', 'create-admin', input.username, '通过本地恢复命令创建管理员', { role: 'admin' });
+  }), { role: 'admin' });
 }
 
 export async function recoverLocalUser({ store, audit }, operation, rawUsername, rawSource, readPassword) {
@@ -47,25 +47,23 @@ export async function recoverLocalUser({ store, audit }, operation, rawUsername,
   findAccount(store.state, username);
 
   if (operation === 'unlock') {
-    store.update(state => clearAccountLoginLimits(state, username, source ?? undefined));
-    recordChange(audit, 'user.update', operation, username, '通过本地恢复命令解除账号锁定', source ? { source } : {});
+    auditLocalChange(audit, 'user.update', operation, username, '通过本地恢复命令解除账号锁定',
+      () => store.update(state => clearAccountLoginLimits(state, username, source ?? undefined)), source ? { source } : {});
   } else if (operation === 'reset-password') {
     const passwordHash = await passwordHashFor(username, readPassword);
-    store.update(state => {
+    auditLocalChange(audit, 'user.update', operation, username, '通过本地恢复命令重置密码', () => store.update(state => {
       const user = findAccount(state, username);
       user.passwordHash = passwordHash;
       user.mustChangePassword = false;
       user.tempPasswordExpiresAt = null;
       invalidateUser(state, user.id);
-    });
-    recordChange(audit, 'user.update', operation, username, '通过本地恢复命令重置密码');
+    }));
   } else if (operation === 'reset-totp') {
-    store.update(state => {
+    auditLocalChange(audit, 'user.update', operation, username, '通过本地恢复命令重置两步验证', () => store.update(state => {
       const user = findAccount(state, username);
       user.totp = null;
       invalidateUser(state, user.id);
-    });
-    recordChange(audit, 'user.update', operation, username, '通过本地恢复命令重置两步验证');
+    }));
   } else {
     throw new Error('本地恢复操作无效');
   }

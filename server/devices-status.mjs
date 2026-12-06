@@ -1,5 +1,6 @@
 import { ApiError } from './errors.mjs';
 import { AmtError } from './amt/transport.mjs';
+import { startSharedRead } from './device-reads.mjs';
 
 const unknown = {
   reachable: null,
@@ -94,10 +95,11 @@ export function createDeviceStatus({
     return authenticationError(row) ? failed(saved, authError, saved.readAt, saved.overviewReadAt) : saved;
   }
 
-  async function read(row, powerOnly, retryAuthentication) {
+  async function read(row, powerOnly, retryAuthentication, signal) {
     const attempt = { ...reference(row), retryAuthentication };
     try {
-      const result = await client.probe(attempt, { powerOnly });
+      const result = await client.probe(attempt, { powerOnly, signal });
+      signal.throwIfAborted();
       if (retryAuthentication && stillCurrent(row)) {
         if (authenticationError(row)) {
           try {
@@ -137,6 +139,7 @@ export function createDeviceStatus({
         readAt,
       };
     } catch (error) {
+      signal.throwIfAborted();
       if (isAmtAuthenticationFailure(error)) rejectAuthentication(row, attempt.authGeneration);
       const readAt = now();
       const previous = current(row);
@@ -148,7 +151,8 @@ export function createDeviceStatus({
     return `${row.id}:${row.connectionRevision}`;
   }
 
-  async function refresh(row, { powerOnly = false, retryAuthentication = false } = {}) {
+  async function refresh(row, { powerOnly = false, retryAuthentication = false, signal } = {}) {
+    signal?.throwIfAborted();
     if (closed) throw new ApiError(502, 'device_unreachable', '服务正在关闭。');
     if (!stillCurrent(row)) {
       const error = new ApiError(409, 'not_available', '设备设置已变更，请重新操作。');
@@ -159,18 +163,21 @@ export function createDeviceStatus({
     const key = statusKey(row);
     const existing = pending.get(key);
     if (existing) {
+      const { job } = existing;
       const adequate = !existing.powerOnly && (!retryAuthentication || existing.retryAuthentication);
-      if (powerOnly || adequate) return existing.task;
-      // 完整读取不能被正在进行的后台快查替代，也不并发发第二组请求。
-      await existing.task;
-      return refresh(row, { powerOnly, retryAuthentication });
+      if (job.aborted) await job.done;
+      else if (powerOnly || adequate) return job.join(signal);
+      // 完整读取等待正在进行的后台快查，再开始读取详细信息。
+      else await job.join(signal);
+      return refresh(row, { powerOnly, retryAuthentication, signal });
     }
-    const task = read(row, powerOnly, retryAuthentication).then(status => {
-      if (stillCurrent(row)) cache.set(row.id, { revision: row.connectionRevision, status });
+    const job = startSharedRead(async readSignal => {
+      const status = await read(row, powerOnly, retryAuthentication, readSignal);
+      if (!readSignal.aborted && stillCurrent(row)) cache.set(row.id, { revision: row.connectionRevision, status });
       return status;
-    }).finally(() => pending.delete(key));
-    pending.set(key, { task, powerOnly, retryAuthentication });
-    return task;
+    }, () => pending.delete(key));
+    pending.set(key, { job, powerOnly, retryAuthentication });
+    return job.join(signal);
   }
 
   function tick() {
@@ -185,7 +192,10 @@ export function createDeviceStatus({
       return !authenticationError(row) && time - current(row).readAt >= interval && !pending.has(statusKey(row));
     });
     due.sort((a, b) => current(a).readAt - current(b).readAt);
-    for (const row of due.slice(0, slots)) void refresh(row, { powerOnly: true });
+    for (const row of due.slice(0, slots)) {
+      // read() 将设备错误转成缓存状态。关闭时结束后台请求即可。
+      void refresh(row, { powerOnly: true }).catch(() => {});
+    }
   }
 
   return {
@@ -217,7 +227,9 @@ export function createDeviceStatus({
     async close() {
       closed = true;
       clearInterval(timer);
-      await Promise.allSettled([...pending.values()].map(entry => entry.task));
+      const running = Array.from(pending.values(), ({ job }) => job);
+      for (const job of running) job.abort(new ApiError(502, 'device_unreachable', '服务正在关闭。'));
+      await Promise.all(running.map(job => job.done));
     },
   };
 }

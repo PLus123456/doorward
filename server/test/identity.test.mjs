@@ -114,8 +114,6 @@ test('无默认管理员，设置两步验证，密码步骤与正式会话隔�
   assert.match(setup.secret, /^[A-Z2-7]{32}$/);
   assert.equal(new URL(setup.otpauthUrl).searchParams.get('secret') === setup.secret, true);
   assert.match(setup.qrSvg, /^<svg[\s\S]+<\/svg>$/);
-  const sameSetup = (await f.request('POST', '/api/account/totp/setup', options)).data;
-  assert.equal(sameSetup.secret === setup.secret, true);
   const enrollmentCode = codeAt(setup.secret, f.now());
   const enabled = await f.request('POST', '/api/account/totp/enable', { ...options, body: { code: enrollmentCode } });
   assert.equal(enabled.status, 200);
@@ -165,6 +163,53 @@ test('无默认管理员，设置两步验证，密码步骤与正式会话隔�
   assert.equal((await f.request('GET', '/api/session', options)).data.user.totpEnabled, false);
   assert.equal((await f.request('GET', '/api/session', { jar: old, https: true })).status, 401);
   assert.equal((await f.request('GET', '/api/session', { jar: success.jar, https: true })).status, 401);
+});
+
+test('重开两步验证时只替换本会话的待绑定种子', async t => {
+  const f = fixture(t);
+  await f.seed();
+  const current = { jar: (await f.login()).jar };
+  const other = { jar: (await f.login()).jar };
+  async function begin(session) {
+    const setup = await f.request('POST', '/api/account/totp/setup', session);
+    assert.equal(setup.status, 200);
+    return setup.data;
+  }
+  function enable(session, code) {
+    return f.request('POST', '/api/account/totp/enable', { ...session, body: { code } });
+  }
+
+  const original = await begin(current);
+  const otherSetup = await begin(other);
+  const otherHash = sha256(other.jar.get('amt_session'));
+  const otherEnrollment = () => f.runtime.store.state.sessions.find(session => session.tokenHash === otherHash).enrollment;
+  const otherPending = otherEnrollment();
+  const restarted = await begin(current);
+  assert.equal(new Set([original.secret, otherSetup.secret, restarted.secret]).size, 3);
+  assert.deepEqual(otherEnrollment(), otherPending);
+
+  // 六位验证码可能碰巧重合，选三个验证码窗口可区分的时刻再检查。
+  const code = setup => codeAt(setup.secret, f.now());
+  const accepts = (setup, value) => [-1, 0, 1].some(step =>
+    codeAt(setup.secret, f.now() + step * TOTP_STEP_MS) === value);
+  const deadline = f.now() + 9 * 60_000;
+  while (accepts(restarted, code(original)) || accepts(otherSetup, code(restarted))) {
+    f.advance(TOTP_STEP_MS);
+    assert.ok(f.now() < deadline);
+  }
+  const oldCode = await enable(current, code(original));
+  assert.equal(oldCode.status, 401);
+  assert.equal(oldCode.data.error, 'bad_code');
+  const otherSessionCode = await enable(other, code(restarted));
+  assert.equal(otherSessionCode.status, 401);
+  assert.equal(otherSessionCode.data.error, 'bad_code');
+
+  const enabled = await enable(current, code(restarted));
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.data.recoveryCodes.length, 10);
+  const alreadyEnabled = await f.request('POST', '/api/account/totp/setup', current);
+  assert.equal(alreadyEnabled.status, 409);
+  assert.equal(alreadyEnabled.data.error, 'not_available');
 });
 
 test('锁定绑定来源，匿名审计只归属已知账号，正常来源仍可登录', async t => {
@@ -326,7 +371,9 @@ test('设置严格校验，通知只发固定内容、仅允许服务器预先�
   assert.ok(other.data.message.includes('通知地址'));
   const updated = await request('PATCH', '/api/settings', { notifyWebhookUrl: url, lockoutMin: 7 });
   assert.equal(updated.status, 200);
-  assert.equal(updated.data.notifyWebhookUrl === url, true);
+  assert.match(updated.data.notifyWebhookUrl, /^https:\/\/configured-webhook\.invalid\/[A-Za-z0-9_-]{43}$/);
+  assert.equal((await request('GET', '/api/settings')).data.notifyWebhookUrl, updated.data.notifyWebhookUrl);
+  assert.equal(Object.hasOwn(f.runtime.store.state.settings, 'notifyWebhookUrl'), false);
   assert.equal(updated.data.lockoutMin, 7);
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
   assert.equal((await request('POST', '/api/settings/test-webhook')).data.ok, true);
@@ -342,6 +389,10 @@ test('设置严格校验，通知只发固定内容、仅允许服务器预先�
   const system = (await request('GET', '/api/system')).data;
   assert.deepEqual(system.allowedTargets, ['192.0.2.10:16992']);
   assert.equal(system.https, false);
+  f.advance(5 * 60_000 + 1);
+  assert.equal((await request('PATCH', '/api/settings', { notifyWebhookUrl: '' })).data.error, 'reauth_required');
+  assert.equal((await request('POST', '/api/account/reauth', { password: f.account.password })).status, 204);
+  assert.equal((await request('PATCH', '/api/settings', { notifyWebhookUrl: '' })).data.notifyWebhookUrl, '');
 });
 
 test('再次验证共享验证码和恢复码的防重放，只延长当前会话的验证时效', async t => {

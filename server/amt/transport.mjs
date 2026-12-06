@@ -105,13 +105,14 @@ async function requestBeforeDeadline(target, command, bytes, timeoutMs, signal, 
   }
 }
 
-async function withDigest({ resolveTarget, body, timeoutMs = minWsmanTimeoutMs, signal }, command) {
+async function withDigest({ resolveTarget, body, timeoutMs = minWsmanTimeoutMs, signal, beforeSend }, command) {
   if (!Buffer.isBuffer(body) && typeof body !== 'string') throw new AmtError('amt_error');
   const bytes = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
   if (bytes.length > maxBodyBytes) throw new AmtError('amt_error');
   if (signal?.aborted) throw new AmtError('device_unreachable');
 
   const target = await targetFor(resolveTarget);
+  beforeSend?.();
   let reply = await requestBeforeDeadline(target, command, bytes, timeoutMs, signal);
   if (reply.status === 401) {
     let authorization;
@@ -124,6 +125,7 @@ async function withDigest({ resolveTarget, body, timeoutMs = minWsmanTimeoutMs, 
     // 应答质询之前重新校验目标。配置在此期间变更时，由调用方发起新的操作。
     const current = await targetFor(resolveTarget);
     if (Object.keys(target).some((key) => target[key] !== current[key])) throw new AmtError('device_unreachable');
+    beforeSend?.();
     const authenticated = await requestBeforeDeadline(current, command, bytes, timeoutMs, signal, authorization);
     if (authenticated.status === 401) throw new AmtError('amt_auth_failed');
     reply = { ...authenticated, serverVersion: authenticated.serverVersion ?? reply.serverVersion };

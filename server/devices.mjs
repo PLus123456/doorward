@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { AmtClient, availablePowerActions } from './amt/client.mjs';
+import { BootSafetyError } from './amt/power.mjs';
+import { auditStateChange } from './audit-operation.mjs';
 import { amtApiError, createDeviceStatus, isAmtAuthenticationFailure } from './devices-status.mjs';
+import { createDeviceReads } from './device-reads.mjs';
 import { ApiError } from './errors.mjs';
 import { requireRecentAuthentication } from './identity.mjs';
 import { logOperationalEvent } from './ops-log.mjs';
@@ -137,6 +140,7 @@ export function createDevices(runtime) {
   const { store, config, active } = runtime;
   const now = runtime.now ?? Date.now;
   const targets = createTargetPolicy(config);
+  const reads = createDeviceReads();
   const runningPower = new Set();
   const requests = new Set();
   let closing = false;
@@ -225,9 +229,14 @@ export function createDevices(runtime) {
     return availablePowerActions(snapshot.power.state, snapshot.powerCapabilities, { mediaAvailable });
   }
 
-  function create(input, user) {
+  function auditLocalDevice(type, summary, ok, details, device) {
+    runtime.audit.record({ type, summary, ok, details, ip: '本机', deviceId: device.id, deviceName: device.name });
+  }
+
+  function create(input, user, audit = auditLocalDevice) {
     const { metadata, password } = deviceInput(input);
     targets.assertAllowed(metadata.host, metadata.port, { tls: metadata.tls });
+    assertUnique(list(), metadata);
     const id = randomUUID();
     const row = {
       id,
@@ -237,10 +246,11 @@ export function createDevices(runtime) {
       lastConnectedAt: null,
       createdAt: new Date(now()).toISOString(),
     };
-    store.update(draft => {
-      assertUnique(draft.devices, metadata);
+    auditStateChange(audit, {
+      type: 'device.create', summary: `添加设备 ${row.name}`, device: auditDevice(row),
+    }, () => store.update(draft => {
       draft.devices.push(row);
-    });
+    }));
     return toDevice(row, user);
   }
 
@@ -252,6 +262,7 @@ export function createDevices(runtime) {
     if (connectionChanged && runningPower.has(row.id)) {
       throw new ApiError(409, 'busy', '这台设备正在执行电源操作。');
     }
+    assertUnique(list(), metadata, row.id);
     const replacement = { ...row, ...metadata };
     if (endpointChanged) replacement.lastConnectedAt = null;
     if (connectionChanged) {
@@ -259,16 +270,19 @@ export function createDevices(runtime) {
       delete replacement.authProbePaused;
     }
     if (passwordProvided) replacement.credential = store.seal(password, row.id);
-    store.update(draft => {
-      assertUnique(draft.devices, metadata, row.id);
-      draft.devices[draft.devices.findIndex(device => device.id === row.id)] = replacement;
-    });
-    if (connectionChanged) {
-      status.clear(row.id);
-      for (const session of sessionsFor(row.id)) active.kick(session.id, 'denied');
-    }
     const changes = deviceChanges(row, metadata, passwordProvided);
-    if (changes.length) ctx.audit('device.update', `编辑设备 ${replacement.name}`, true, { changes }, auditDevice(replacement));
+    if (changes.length) {
+      auditStateChange(ctx.audit.bind(ctx), {
+        type: 'device.update', summary: `编辑设备 ${replacement.name}`, details: { changes }, device: auditDevice(replacement),
+      }, () => store.update(draft => {
+        draft.devices[draft.devices.findIndex(device => device.id === row.id)] = replacement;
+      }), () => {
+        if (connectionChanged) {
+          status.clear(row.id);
+          for (const session of sessionsFor(row.id)) active.kick(session.id, 'denied');
+        }
+      });
+    }
     ctx.send(200, toDevice(replacement, ctx.user));
   }
 
@@ -276,19 +290,32 @@ export function createDevices(runtime) {
     if (sessionsFor(row.id).length || runningPower.has(row.id)) {
       throw new ApiError(409, 'busy', '这台设备正在使用。');
     }
-    store.update(draft => {
+    auditStateChange(ctx.audit.bind(ctx), {
+      type: 'device.delete', summary: `删除设备 ${row.name}`, device: auditDevice(row),
+    }, () => store.update(draft => {
       draft.devices = draft.devices.filter(device => device.id !== row.id);
-    });
-    status.clear(row.id);
-    ctx.audit('device.delete', `删除设备 ${row.name}`, true, {}, auditDevice(row));
+    }), () => status.clear(row.id));
     ctx.send(204);
+  }
+
+  async function foregroundRead(ctx, row, kind, run) {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    // 请求体读完后仍可能断开，响应的 close 事件覆盖整个读取期间。
+    ctx.res.once('close', abort);
+    try {
+      if (ctx.res.destroyed) abort();
+      return await reads.read({ row, kind, signal: controller.signal, userId: ctx.user.id }, run);
+    } finally {
+      ctx.res.removeListener('close', abort);
+    }
   }
 
   async function detail(ctx, row) {
     if (ctx.query.get('fresh') === '1' || status.needsOverview(row)) {
-      const snapshot = await status.refresh(row);
+      const snapshot = await foregroundRead(ctx, row, 'overview', signal => status.refresh(row, { signal }));
       auditRejectedTarget(ctx, row, snapshot);
-      row = requireDevice(row.id);
+      row = requireCurrent(status.reference(row));
     }
     const snapshot = status.current(row);
     ctx.send(200, {
@@ -306,7 +333,7 @@ export function createDevices(runtime) {
   }
 
   async function test(ctx, row) {
-    const snapshot = await status.refresh(row, { retryAuthentication: true });
+    const snapshot = await foregroundRead(ctx, row, 'test', signal => status.refresh(row, { retryAuthentication: true, signal }));
     auditRejectedTarget(ctx, row, snapshot);
     const saved = find(row.id);
     if (!saved || saved.connectionRevision !== row.connectionRevision) {
@@ -338,7 +365,15 @@ export function createDevices(runtime) {
       const snapshot = await status.refresh(row);
       if (snapshot.error) throw snapshot.error;
       requireCurrent(status.reference(row));
-      if (!powerActions(row, snapshot, ctx.user).includes(action)) throw notAvailable();
+      const authorize = () => {
+        const binding = runtime.identity.validateSession(ctx.session.id);
+        const user = binding?.user;
+        if (!user || user.id !== ctx.user.id) throw new ApiError(401, 'unauthenticated', '请先登录。');
+        if (user.mustChangePassword || user.mustEnrollTotp) throw new ApiError(403, 'setup_required', '请先完成账户设置。');
+        if (!hasRole(user, 'operator')) throw new ApiError(403, 'forbidden', '当前账户没有权限。');
+        if (!powerActions(row, snapshot, user).includes(action)) throw notAvailable();
+      };
+      authorize();
       // 审计成功落盘后才发命令。进程中断时可从意图记录识别尚未确认的结果。
       try {
         ctx.audit('power', `请求 ${row.name} ${label}，等待 AMT 确认`, true,
@@ -348,11 +383,11 @@ export function createDevices(runtime) {
       }
       requested = true;
       attempt = status.reference(row);
-      await client.power(attempt, action);
+      await client.power(attempt, action, authorize);
       status.watch(row);
     } catch (error) {
       if (attempt && isAmtAuthenticationFailure(error)) status.rejectAuthentication(row, attempt.authGeneration);
-      const safe = amtApiError(error);
+      const safe = error instanceof BootSafetyError ? notAvailable(error.message) : amtApiError(error);
       const summary = requested ? `${row.name} ${label}未获 AMT 确认` : `${row.name} ${label}请求未发出`;
       ctx.audit('power', summary, false,
         { action, operationId, phase: 'result', error: safe.code }, auditDevice(row));
@@ -365,16 +400,20 @@ export function createDevices(runtime) {
     ctx.send(202, { accepted: true });
   }
 
-  async function readAmt(row, method) {
-    const reference = status.reference(row);
-    try {
-      const result = await client[method](reference);
-      requireCurrent(reference);
-      return result;
-    } catch (error) {
-      if (isAmtAuthenticationFailure(error)) status.rejectAuthentication(row, reference.authGeneration);
-      throw amtApiError(error);
-    }
+  function readAmt(ctx, row, method) {
+    return foregroundRead(ctx, row, method, async signal => {
+      const reference = status.reference(row);
+      try {
+        const result = await client[method](reference, { signal });
+        signal.throwIfAborted();
+        requireCurrent(reference);
+        return result;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (isAmtAuthenticationFailure(error)) status.rejectAuthentication(row, reference.authGeneration);
+        throw amtApiError(error);
+      }
+    });
   }
 
   async function dispatch(ctx, route, row) {
@@ -383,21 +422,17 @@ export function createDevices(runtime) {
         const rows = [...list()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
         return ctx.send(200, rows.map(device => toDevice(device, ctx.user)));
       }
-      case 'POST collection': {
-        const device = create(ctx.body, ctx.user);
-        ctx.audit('device.create', `添加设备 ${device.name}`, true, {}, auditDevice(device));
-        return ctx.send(201, device);
-      }
+      case 'POST collection': return ctx.send(201, create(ctx.body, ctx.user, ctx.audit.bind(ctx)));
       case 'GET device': return detail(ctx, row);
       case 'PATCH device': return patch(ctx, row);
       case 'DELETE device': return remove(ctx, row);
       case 'POST test': return test(ctx, row);
       case 'POST power': return power(ctx, row);
-      case 'GET hardware': return ctx.send(200, await readAmt(row, 'hardware'));
+      case 'GET hardware': return ctx.send(200, await readAmt(ctx, row, 'hardware'));
       case 'GET events':
       case 'GET amt-audit': {
         const page = pagination(ctx.query);
-        const records = await readAmt(row, route === 'GET events' ? 'events' : 'audit');
+        const records = await readAmt(ctx, row, route === 'GET events' ? 'events' : 'audit');
         return ctx.send(200, pageOf(records, page));
       }
     }
@@ -435,6 +470,9 @@ export function createDevices(runtime) {
       try {
         await task;
         return true;
+      } catch (error) {
+        if (error?.name === 'AbortError' && ctx.res.destroyed) return true;
+        throw error;
       } finally {
         requests.delete(task);
       }
@@ -442,7 +480,7 @@ export function createDevices(runtime) {
     start: status.start,
     async close() {
       closing = true;
-      await Promise.allSettled([status.close(), ...requests]);
+      await Promise.allSettled([reads.close(), status.close(), ...requests]);
     },
   };
 }

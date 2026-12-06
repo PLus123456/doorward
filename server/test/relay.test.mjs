@@ -28,7 +28,7 @@ function soapRequest(name, action = `${ns.transfer}/Get`, body = '') {
   return soapDocument(`<a:To>/wsman</a:To><w:ResourceURI>${resourceUri(name)}</w:ResourceURI><a:Action>${action}</a:Action>`, body);
 }
 
-function fakeManagement(secrets, { consent = false, echoSecret = false } = {}) {
+function fakeManagement(secrets, { consent = false, echoSecret = false, bootSettingsUnavailable = false } = {}) {
   const calls = [];
   const realm = 'Fake AMT';
   const nonce = randomBytes(16).toString('hex');
@@ -63,7 +63,11 @@ function fakeManagement(secrets, { consent = false, echoSecret = false } = {}) {
       return res.end();
     }
     let response = '<AMT_GeneralSettings><HostName>fake</HostName></AMT_GeneralSettings>';
-    if (xml.includes('IPS_OptInService')) {
+    if (xml.includes('AMT_BootSettingData')) {
+      if (bootSettingsUnavailable) return res.writeHead(403).end();
+      const resource = resourceUri('AMT_BootSettingData');
+      response = `<p:AMT_BootSettingData xmlns:p="${resource}"><p:InstanceID>Fake boot options</p:InstanceID><p:BIOSSetup>false</p:BIOSSetup><p:UseIDER>false</p:UseIDER></p:AMT_BootSettingData>`;
+    } else if (xml.includes('IPS_OptInService')) {
       const service = resourceUri('IPS_OptInService');
       if (action === `${ns.transfer}/Get`) {
         response = `<p:IPS_OptInService xmlns:p="${service}"><p:OptInRequired>${Number(consent)}</p:OptInRequired><p:OptInState>1</p:OptInState></p:IPS_OptInService>`;
@@ -78,6 +82,8 @@ function fakeManagement(secrets, { consent = false, echoSecret = false } = {}) {
       response = `<p:RequestPowerStateChange_OUTPUT xmlns:p="${resource}"><p:ReturnValue>${result}</p:ReturnValue></p:RequestPowerStateChange_OUTPUT>`;
     } else if (echoSecret) {
       response = `<Probe>${[...secrets.password].map((byte) => `&#${byte.charCodeAt(0)};`).join('')}</Probe>`;
+    } else if (action === `${ns.transfer}/Put`) {
+      response = `<x:PutResponse xmlns:x="${ns.transfer}"/>`;
     }
     res.end(soapDocument('', response));
   });
@@ -146,7 +152,9 @@ async function setup(t, options = {}) {
     const ctx = { req, origin, ip: '127.0.0.1', method: req.method, path: url.pathname, query: url.searchParams,
       ...binding, send(status, item) { res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(item)); },
       audit(type, summary, ok, details, device = null) {
-        records.push({ type, summary, ok, details, device, user: binding?.user.username ?? null });
+        const record = { type, summary, ok, details, device, user: binding?.user.username ?? null };
+        options.beforeAudit?.(record);
+        records.push(record);
       },
     };
     if (req.headers.origin !== origin) {
@@ -472,6 +480,52 @@ test('审计失去写入能力时关闭存量流，停止发送控制命令', te
   await inbox.return();
 });
 
+test('高级写操作的意图未能落盘时，WS-Man 和存储写调用都不会发出', testOptions, async (t) => {
+  const fixture = await setup(t, {
+    beforeAudit(record) {
+      if (record.type === 'advanced.op' && record.details.phase === 'requested') {
+        throw new ApiError(503, 'internal', '操作记录暂时无法写入。');
+      }
+    },
+  });
+  const admin = fixture.login('admin');
+  const general = resourceUri('AMT_GeneralSettings');
+  const write = soapRequest('AMT_GeneralSettings', `${ns.transfer}/Put`,
+    `<p:AMT_GeneralSettings xmlns:p="${general}"><p:HostName>fixture</p:HostName></p:AMT_GeneralSettings>`);
+  for (const message of [
+    { body: write },
+    { storage: { operation: 'write', segments: ['vendor', 'app', 'note.txt'], data: 'dGVzdA==' } },
+  ]) {
+    const { client, inbox, untilClosed } = await fixture.open(admin, 'advanced');
+    client.send(JSON.stringify(message));
+    assert.equal((await untilClosed)[0], 1011);
+    await inbox.return();
+  }
+  assert.equal(fixture.management.calls.length, 0);
+  assert.equal(fixture.records.filter(record => record.type === 'advanced.op').length, 0);
+});
+
+function advancedResults(records) {
+  const operations = records.filter(record => record.type === 'advanced.op');
+  assert.equal(operations.length % 2, 0);
+  const results = [];
+  const ids = new Set();
+  for (let index = 0; index < operations.length; index += 2) {
+    const [intent, result] = operations.slice(index, index + 2);
+    const { operationId, phase, ...details } = result.details;
+    assert.equal(intent.details.phase, 'requested');
+    assert.equal(phase, 'result');
+    assert.match(operationId, /^[a-f0-9-]{36}$/);
+    assert.equal(intent.details.operationId, operationId);
+    assert.equal(intent.details.object, details.object);
+    assert.equal(intent.details.method, details.method);
+    assert.equal(ids.has(operationId), false);
+    ids.add(operationId);
+    results.push({ ...details, ok: result.ok });
+  }
+  return results;
+}
+
 test('高级连接只转发获准的 WS-Man 与固定存储操作，并屏蔽设备密码', testOptions, async (t) => {
   const fixture = await setup(t, { echoSecret: true });
   const admin = fixture.login('admin');
@@ -498,11 +552,27 @@ test('高级连接只转发获准的 WS-Man 与固定存储操作，并屏蔽设
   assert.deepEqual(await ask({ storage: { operation: 'delete', segments: ['index.htm'] } }), { status: 400, body: '' });
   assert.equal(fixture.management.calls.length, 4);
   assert.ok(fixture.records.some((record) => record.type === 'denied' && record.details.error === 'destructive_operation'));
-  assert.deepEqual(fixture.records.filter((record) => record.type === 'advanced.op').map((record) => record.details), [
-    { object: 'AMT_Storage', method: 'Write', status: 200 },
-    { object: 'AMT_Storage', method: 'Write', status: 200 },
+  assert.deepEqual(advancedResults(fixture.records), [
+    { object: 'AMT_Storage', method: 'Write', status: 200, outcome: 'succeeded', ok: true },
+    { object: 'AMT_Storage', method: 'Write', status: 200, outcome: 'succeeded', ok: true },
   ]);
   assert.ok(!JSON.stringify(fixture.records).includes(fixture.secret.password));
+  await inbox.return();
+});
+
+test('高级开机在启动设置不可读时停止派发并保持连接', testOptions, async (t) => {
+  const fixture = await setup(t, { bootSettingsUnavailable: true });
+  const { client, inbox } = await fixture.open(fixture.login('admin'), 'advanced');
+  const resource = resourceUri('CIM_PowerManagementService');
+  const method = `${resource}/RequestPowerStateChange`;
+  const body = soapRequest('CIM_PowerManagementService', method,
+    `<p:RequestPowerStateChange_INPUT xmlns:p="${resource}"><p:PowerState>2</p:PowerState></p:RequestPowerStateChange_INPUT>`);
+  client.send(JSON.stringify({ body }));
+  assert.deepEqual(await receive(inbox), { status: 409, body: '' });
+  assert.equal(fixture.management.calls.some(({ action }) => action === method), false);
+  assert.equal(fixture.records.some(({ type }) => type === 'advanced.op'), false);
+  client.send(JSON.stringify({ body: soapRequest('AMT_GeneralSettings') }));
+  assert.equal((await receive(inbox)).status, 200);
   await inbox.return();
 });
 
@@ -537,11 +607,11 @@ test('验收 25 · 高级写操作按对象、方法和结果记账，单条超�
   }
   assert.equal((await ask(soapRequest('AMT_GeneralSettings'))).status, 200);
   const operations = fixture.records.filter((record) => record.type === 'advanced.op');
-  assert.deepEqual(operations.map(({ details, ok }) => ({ ...details, ok })), [
-    { object: 'AMT_GeneralSettings', method: 'Put', status: 504, ok: false },
-    { object: 'AMT_GeneralSettings', method: 'Put', status: 200, ok: true },
-    { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', status: 200, ok: true },
-    { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', status: 200, ok: false },
+  assert.deepEqual(advancedResults(operations), [
+    { object: 'AMT_GeneralSettings', method: 'Put', status: 504, outcome: 'unknown', ok: false },
+    { object: 'AMT_GeneralSettings', method: 'Put', status: 200, outcome: 'succeeded', ok: true },
+    { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', status: 200, outcome: 'succeeded', ok: true },
+    { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', status: 200, outcome: 'failed', ok: false },
   ]);
   assert.ok(operations.every((record) => record.user === admin.user.username && record.device.id === 'test-a'));
   assert.ok(!JSON.stringify(operations).includes(marker));

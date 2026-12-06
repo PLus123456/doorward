@@ -114,16 +114,17 @@ export class AmtClient {
     this.timeoutMs = timeoutMs;
   }
 
-  #channel(device) {
+  #channel(device, { signal } = {}) {
     return new Wsman({
       resolveTarget: () => this.resolveTarget(device, 'wsman'),
       timeoutMs: this.timeoutMs,
       operationDeadline: Date.now() + 60_000,
+      signal,
     });
   }
 
-  async probe(device, { powerOnly = false } = {}) {
-    const channel = this.#channel(device);
+  async probe(device, { powerOnly = false, signal } = {}) {
+    const channel = this.#channel(device, { signal });
     const power = await readPower(channel, { powerOnly });
     const status = {
       reachable: true, powerState: power.state, amtVersion: channel.serverVersion,
@@ -146,19 +147,19 @@ export class AmtClient {
     return { ...status, overview, overviewError: overview ? null : '读不到这台 AMT 的概览。' };
   }
 
-  hardware(device) {
-    return readHardware(this.#channel(device));
+  hardware(device, options) {
+    return readHardware(this.#channel(device, options));
   }
 
-  events(device) {
-    return readEvents(this.#channel(device));
+  events(device, options) {
+    return readEvents(this.#channel(device, options));
   }
 
-  audit(device) {
-    return readAudit(this.#channel(device));
+  audit(device, options) {
+    return readAudit(this.#channel(device, options));
   }
 
-  power(device, action) {
-    return requestPower(this.#channel(device), action);
+  power(device, action, authorize) {
+    return requestPower(this.#channel(device), action, { authorize, openCleanupChannel: () => this.#channel(device) });
   }
 }

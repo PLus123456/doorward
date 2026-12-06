@@ -1,20 +1,25 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseConfig } from '../config.mjs';
+import { backupData, restoreData } from '../../tools/ops/archive.mjs';
+import { openAudit } from '../audit.mjs';
+import { parseConfig, webhookMarkerUrl } from '../config.mjs';
 import { createSettingsRoutes, expiresAt } from '../identity-settings.mjs';
+import { startServer } from '../service.mjs';
+import { initKey, openStore } from '../store.mjs';
 
 test('更新设置记录可公开的前后值并保留仍活跃的镜像会话', () => {
   const minute = 60_000;
   const now = 90 * minute;
   const webhookOrigin = 'https://notification.invalid';
-  const webhookBefore = `${webhookOrigin}/hook/${randomBytes(16).toString('hex')}`;
   const webhookAfter = `${webhookOrigin}/next?key=${randomBytes(16).toString('hex')}`;
+  const webhookId = 'A'.repeat(43);
   const store = {
     state: {
-      settings: { notifyWebhookUrl: webhookBefore },
+      settings: {},
       sessions: [
         { id: 'mounted', lastSeenAt: now - 60 * minute, createdAt: now - 70 * minute },
         { id: 'idle', lastSeenAt: now - 20 * minute, createdAt: now - 25 * minute },
@@ -26,6 +31,7 @@ test('更新设置记录可公开的前后值并保留仍活跃的镜像会话',
     update(change) {
       return change(this.state);
     },
+    webhookDestinationId: () => webhookId,
   };
   const revoked = [];
   const audit = [];
@@ -58,22 +64,30 @@ test('更新设置记录可公开的前后值并保留仍活跃的镜像会话',
   };
   route(ctx);
   assert.deepEqual(revoked, ['idle']);
+  assert.equal(store.state.settings.notifyWebhookId, webhookId);
+  assert.equal(Object.hasOwn(store.state.settings, 'notifyWebhookUrl'), false);
   assert.deepEqual(store.state.sessions.map(session => session.id), ['mounted', 'actor', 'active']);
   assert.equal(store.state.sessions.find(session => session.id === 'actor').lastSeenAt, now);
-  assert.equal(audit.length, 1);
-  assert.equal(audit[0].type, 'settings.update');
-  assert.equal(audit[0].ok, true);
-  assert.deepEqual(audit[0].details.fields.toSorted(), Object.keys(body).toSorted());
-  assert.deepEqual(audit[0].details.changes, {
+  assert.equal(audit.length, 2);
+  const [intent, result] = audit;
+  assert.equal(intent.type, 'settings.update');
+  assert.equal(intent.details.phase, 'requested');
+  assert.equal(result.type, 'settings.update');
+  assert.equal(result.ok, true);
+  assert.equal(result.details.phase, 'result');
+  assert.equal(result.details.outcome, 'succeeded');
+  assert.equal(result.details.operationId, intent.details.operationId);
+  assert.deepEqual(result.details.fields.toSorted(), Object.keys(body).toSorted());
+  assert.deepEqual(result.details.changes, {
     idleTimeoutMin: { before: 30, after: 10 },
     requireTotp: { before: true, after: false },
     defaultDesktopQuality: { before: 'color64k', after: 'gray' },
     notifyWebhookUrl: { changed: true },
   });
-  assert.equal(JSON.stringify(audit).includes(webhookBefore), false);
   assert.equal(JSON.stringify(audit).includes(webhookAfter), false);
+  assert.equal(JSON.stringify(audit).includes(webhookId), false);
   route(ctx);
-  assert.equal(audit.length, 1);
+  assert.equal(audit.length, 2);
   ctx.body = { maxSessionHours: 0.25 };
   route(ctx);
   assert.deepEqual(revoked, ['idle', 'mounted', 'actor']);
@@ -87,7 +101,9 @@ test('通知只发送到配置批准的完整地址，旧配置只批准根地�
     keyFile: join(tmpdir(), 'amt-config-test', 'key'),
     allowHttp: true,
   };
-  const approved = `${origin}/notifications?kind=amt`;
+  const token = randomBytes(16).toString('hex');
+  const approved = `${origin}/notifications?key=${token}`;
+  const webhookId = 'A'.repeat(43);
   const oldConfig = parseConfig({ ...base, webhookOrigin: origin });
   const config = parseConfig({ ...base, webhookOrigin: origin, webhookUrl: approved });
   assert.equal(oldConfig.webhookUrl, origin + '/');
@@ -95,37 +111,51 @@ test('通知只发送到配置批准的完整地址，旧配置只批准根地�
   assert.equal(parseConfig({ ...base, webhookOrigin: origin, webhookUrl: '' }).webhookUrl, '');
   assert.throws(() => parseConfig({ ...base, webhookOrigin: approved }), /webhookOrigin/);
   assert.throws(() => parseConfig({ ...base, webhookUrl: `${origin}/notifications#` }), /webhookUrl/);
+  assert.throws(() => parseConfig({ ...base, webhookUrl: webhookMarkerUrl }), /webhookUrl/);
 
   const store = {
-    state: { settings: { notifyWebhookUrl: approved }, sessions: [], users: [] },
+    state: { settings: {}, sessions: [], users: [] },
     update(change) { return change(this.state); },
+    webhookDestinationId: target => target === approved ? webhookId : 'B'.repeat(43),
   };
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
   const ctx = { body: {}, audit() {}, send(status, data) { this.result = { status, data }; } };
+  const routes = createSettingsRoutes({ config, store }, () => {});
+  const patch = routes['PATCH /api/settings'];
+  for (const notifyWebhookUrl of [
+    `${origin}/another?key=${token}`,
+    `${origin}/notifications?key=other`,
+    'https://elsewhere.invalid/notifications',
+    webhookMarkerUrl + 'B'.repeat(43),
+  ]) {
+    ctx.body = { notifyWebhookUrl };
+    assert.throws(() => patch(ctx), { status: 422, code: 'validation' });
+  }
+  ctx.body = { notifyWebhookId: webhookId };
+  assert.throws(() => patch(ctx), { status: 422, code: 'validation' });
+
+  // 旧客户端仍可提交同一完整 URL，但得到的只有可回存的标记。
+  ctx.body = { notifyWebhookUrl: `https://NOTIFICATION.invalid:443/notifications?key=${token}` };
+  patch(ctx);
+  const marker = webhookMarkerUrl + webhookId;
+  assert.equal(ctx.result.data.notifyWebhookUrl, marker);
+  assert.equal(JSON.stringify(ctx.result.data).includes(token), false);
+  assert.deepEqual(store.state.settings, { notifyWebhookId: webhookId });
+  routes['GET /api/settings'](ctx);
+  assert.equal(ctx.result.data.notifyWebhookUrl, marker);
+  ctx.body = { notifyWebhookUrl: marker };
+  patch(ctx);
+  assert.equal(ctx.result.data.notifyWebhookUrl, marker);
+
   const oldRoutes = createSettingsRoutes({ config: oldConfig, store }, () => {});
   await oldRoutes['POST /api/settings/test-webhook'](ctx);
   assert.equal(ctx.result.data.ok, false);
   assert.equal(fetch.mock.callCount(), 0);
 
-  const routes = createSettingsRoutes({ config, store }, () => {});
-  const patch = routes['PATCH /api/settings'];
-  for (const notifyWebhookUrl of [
-    `${origin}/another?kind=amt`,
-    `${origin}/notifications?kind=other`,
-    'https://elsewhere.invalid/notifications?kind=amt',
-  ]) {
-    ctx.body = { notifyWebhookUrl };
-    assert.throws(() => patch(ctx), {
-      status: 422, code: 'validation', message: '请填写服务器配置允许的完整通知地址，或留空。',
-    });
-  }
-  ctx.body = { notifyWebhookUrl: 'https://NOTIFICATION.invalid:443/notifications?kind=amt' };
-  patch(ctx);
-  assert.equal(ctx.result.data.notifyWebhookUrl, approved);
   await routes['POST /api/settings/test-webhook'](ctx);
   assert.equal(ctx.result.data.ok, true);
   assert.equal(fetch.mock.callCount(), 1);
-  assert.equal(fetch.mock.calls[0].arguments[0], approved);
+  assert.equal(fetch.mock.calls[0].arguments[0] === approved, true);
   assert.equal(fetch.mock.calls[0].arguments[1].redirect, 'error');
 
   ctx.body = { notifyWebhookUrl: '' };
@@ -134,4 +164,68 @@ test('通知只发送到配置批准的完整地址，旧配置只批准根地�
   await routes['POST /api/settings/test-webhook'](ctx);
   assert.equal(ctx.result.data.ok, false);
   assert.equal(fetch.mock.callCount(), 1);
+
+  ctx.body = { notifyWebhookUrl: 'configured' };
+  patch(ctx);
+  assert.equal(ctx.result.data.notifyWebhookUrl, marker);
+  fetch.mock.mockImplementationOnce(() => { throw new Error(approved); });
+  await routes['POST /api/settings/test-webhook'](ctx);
+  assert.equal(ctx.result.data.ok, false);
+  assert.equal(JSON.stringify(ctx.result.data).includes(token), false);
+});
+
+test('正式启动迁移旧通知值及恢复数据，更换或删除地址后保持关闭', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'amt-webhook-migration-'));
+  const token = randomBytes(16).toString('hex');
+  const legacyUrl = `https://notification.invalid/${token}`;
+  const dataDir = join(dir, 'original');
+  const backup = join(dir, 'legacy.amtbak');
+  const restored = join(dir, 'restored');
+  const mismatched = join(dir, 'restored-with-new-url');
+  const keyFile = join(dir, 'key');
+  const configFor = (dataDir, webhookUrl) => parseConfig({
+    dataDir, keyFile, webhookUrl, allowHttp: true, host: '127.0.0.1', port: 0,
+  });
+  let app;
+  t.after(async () => {
+    try { await app?.close(); } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  const original = configFor(dataDir, legacyUrl);
+  initKey(original);
+  const store = openStore(original);
+  try {
+    const audit = openAudit(original, store);
+    try { store.update(state => { state.settings.notifyWebhookUrl = legacyUrl; }); }
+    finally { audit.close(); }
+  } finally {
+    store.close();
+  }
+  const legacyStatePath = join(dataDir, 'state.json');
+  const legacyState = readFileSync(legacyStatePath);
+  await backupData(dataDir, backup, keyFile);
+  assert.equal(readFileSync(legacyStatePath).equals(legacyState), true);
+  await restoreData(backup, restored, keyFile);
+  await restoreData(backup, mismatched, keyFile);
+  const restoredState = JSON.parse(readFileSync(join(restored, 'state.json'), 'utf8'));
+  assert.equal(restoredState.settings.notifyWebhookUrl === legacyUrl, true);
+
+  async function boot(directory, url) {
+    await app?.close();
+    app = await startServer(configFor(directory, url));
+    const disk = readFileSync(join(directory, 'state.json'), 'utf8');
+    assert.equal(disk.includes(token), false);
+    const { settings } = JSON.parse(disk);
+    assert.equal(Object.hasOwn(settings, 'notifyWebhookUrl'), false);
+    return settings.notifyWebhookId;
+  }
+
+  const binding = await boot(dataDir, legacyUrl);
+  assert.match(binding, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(await boot(dataDir, legacyUrl), binding);
+  assert.equal(await boot(dataDir, 'https://notification.invalid/replacement'), undefined);
+  assert.equal(await boot(dataDir, legacyUrl), undefined);
+  assert.equal(await boot(restored, legacyUrl), binding);
+  assert.equal(await boot(restored, ''), undefined);
+  assert.equal(await boot(restored, legacyUrl), undefined);
+  assert.equal(await boot(mismatched, 'https://notification.invalid/replacement'), undefined);
 });

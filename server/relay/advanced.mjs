@@ -1,5 +1,6 @@
 import { SaxesParser } from 'saxes';
-import { child, children, field, integer, parseSoap as parseSoapReply } from '../amt/soap.mjs';
+import { requiresBootSafetyCheck } from '../amt/power.mjs';
+import { child, children, field, integer, parseSoap as parseSoapReply, value } from '../amt/soap.mjs';
 
 const SOAP = 'http://www.w3.org/2003/05/soap-envelope';
 const ADDRESSING = 'http://schemas.xmlsoap.org/ws/2004/08/addressing';
@@ -342,6 +343,27 @@ export function checkDestructivePolicy(className, method, nodes = []) {
   }
 }
 
+function powerInput(payload, name) {
+  const fieldName = name.toLowerCase();
+  const matching = payload.children.filter((property) => property.name.toLowerCase() === fieldName);
+  const [property] = matching;
+  if (matching.length !== 1 || property.name !== name || property.children.length || property.attributes.length) return null;
+  return integer(property.text.trim());
+}
+
+function checksBootSettings(className, method, payload) {
+  const action = method.toLowerCase();
+  const resource = className.toLowerCase();
+  if (action === 'requestpowerstatechange') {
+    return resource !== 'cim_powermanagementservice' || requiresBootSafetyCheck(powerInput(payload, 'PowerState'));
+  }
+  if (action === 'requestospowersavingstatechange') {
+    return resource !== 'ips_powermanagementservice' || powerInput(payload, 'OSPowerSavingState') !== 3;
+  }
+  return (resource === 'cim_computersystem' && action === 'requeststatechange') ||
+    (resource === 'cim_bootservice' && action === 'setbootconfigrole');
+}
+
 export function checkSoapRequest(source, allowDestructiveOperations = false) {
   if (typeof source !== 'string' || Buffer.byteLength(source) > 2 * 1024 * 1024) malformed();
   const nodes = parseSoap(source);
@@ -379,7 +401,9 @@ export function checkSoapRequest(source, allowDestructiveOperations = false) {
   const read = readMethods.get(className)?.has(operation.method);
   const object = auditObjects.has(className) ? className : 'WS-Man';
   const method = !custom || read || (object !== 'WS-Man' && auditMethods.has(operation.method)) ? operation.method : 'Invoke';
-  return { operation: { object, method, write: operation.write }, replyElement: custom ? `${operation.method}_OUTPUT` : null, replyNamespace: resource };
+  const bootCheck = !allowDestructiveOperations && custom && checksBootSettings(className, operation.method, body.children[0]);
+  return { operation: { object, method, write: operation.write }, bootCheck,
+    replyElement: custom ? `${operation.method}_OUTPUT` : null, replyNamespace: resource };
 }
 
 function parseStorageRequest(storage) {
@@ -428,19 +452,34 @@ export function parseAdvancedMessage(data, allowDestructiveOperations) {
   malformed();
 }
 
-export function advancedOperationSucceeded(request, reply) {
-  if (!Number.isInteger(reply.status) || reply.status < 200 || reply.status >= 300) return false;
-  if (request.storage || (!request.replyElement && reply.body.length === 0)) return true;
+export function advancedOperationOutcome(request, reply) {
+  const { status } = reply;
+  if (!Number.isInteger(status)) return 'unknown';
+  if (status >= 400 && status < 500) return 'failed';
+  if (status < 200 || status >= 300) return 'unknown';
+  const confirmed = status === 202 ? 'accepted' : 'succeeded';
+  if (request.storage || (!request.replyElement && reply.body.length === 0)) return confirmed;
   try {
-    const { body } = parseSoapReply(reply.body);
-    if (child(body, 'Fault', SOAP)) return false;
-    if (!request.replyElement) return true;
+    const { header, body } = parseSoapReply(reply.body);
+    if (child(body, 'Fault', SOAP)) return 'failed';
+    if (!request.replyElement) {
+      const method = request.operation.method;
+      const namespace = operations.has(`${EVENTING}/${method}`) ? EVENTING : TRANSFER;
+      const response = `${method}Response`;
+      const actions = children(header, 'Action', ADDRESSING);
+      const acknowledged = actions.length ? actions.length === 1 && value(actions[0]) === `${namespace}/${response}`
+        : body.children.length === 1 && Boolean(child(body, response, namespace));
+      return acknowledged ? confirmed : 'unknown';
+    }
     const output = children(body, request.replyElement, request.replyNamespace);
-    if (output.length !== 1) return false;
+    if (output.length !== 1) return 'unknown';
     const codes = children(output[0], 'ReturnValue', request.replyNamespace);
-    return codes.length === 1 && integer(field(output[0], 'ReturnValue')) === 0;
+    const code = codes.length === 1 ? integer(field(output[0], 'ReturnValue')) : null;
+    if (code === null) return 'unknown';
+    if (code === 4096) return 'accepted';
+    return code === 0 ? confirmed : 'failed';
   } catch {
-    return false;
+    return 'unknown';
   }
 }
 

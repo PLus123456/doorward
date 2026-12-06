@@ -66,7 +66,12 @@ export function parseSoap(document) {
     else root = element;
     stack.push(element);
   });
-  parser.on('closetag', () => stack.pop());
+  parser.on('closetag', () => {
+    const element = stack.pop();
+    if (element.name !== 'Value' || element.namespace !== ns.soap) return;
+    const qname = /^(?:([\w.-]+):)?[\w.-]+$/.exec(value(element) ?? '');
+    if (qname) element.qnameNamespace = parser.resolve(qname[1] ?? '');
+  });
   const addText = (text) => {
     const element = stack.at(-1);
     if (element) element.text += text;
@@ -113,13 +118,32 @@ export function boolean(text) {
   return null;
 }
 
+function soapFaultCodes(code) {
+  const chain = [];
+  while (code) {
+    const values = children(code, 'Value', ns.soap);
+    const subcodes = children(code, 'Subcode', ns.soap);
+    if (values.length !== 1 || subcodes.length > 1 || code.children.length !== 1 + subcodes.length) return [];
+    const [entry] = values;
+    chain.push({ name: value(entry)?.split(':').at(-1), namespace: entry.qnameNamespace });
+    [code] = subcodes;
+  }
+  return chain;
+}
+
 export class SoapFault extends AmtError {
   constructor(status, element) {
     super('amt_error');
-    const fault = field(child(child(element, 'Code', ns.soap), 'Subcode', ns.soap), 'Value')?.split(':').at(-1);
+    const codes = children(element, 'Code', ns.soap);
+    const [primary, ...subcodes] = codes.length === 1 ? soapFaultCodes(codes[0]) : [];
+    const [first] = subcodes;
     this.unavailable = status === 400 || status === 404 ||
-      ['InvalidResourceURI', 'DestinationUnreachable', 'ActionNotSupported', 'InvalidSelectors'].includes(fault);
-    this.accessDenied = status === 403 || fault === 'AccessDenied';
+      ['InvalidResourceURI', 'DestinationUnreachable', 'ActionNotSupported', 'InvalidSelectors'].includes(first?.name);
+    this.accessDenied = status === 403 || subcodes.some(({ name }) => name === 'AccessDenied');
+    const last = subcodes.at(-1);
+    this.unsupportedResource = !this.accessDenied && primary?.name === 'Sender' && primary.namespace === ns.soap &&
+      last?.name === 'InvalidResourceURI' && last.namespace === ns.wsman &&
+      (subcodes.length === 1 || (subcodes.length === 2 && first.name === 'DestinationUnreachable' && first.namespace === ns.address));
   }
 }
 
@@ -130,36 +154,48 @@ export class Wsman {
     this.serverVersion = null;
   }
 
-  async #call(resource, action, body) {
+  async #call(resource, action, body, beforeSend) {
     // 只在启动下一条请求前检查整体预算，让单条请求始终拥有完整超时。
     if (this.operationDeadline !== undefined && Date.now() >= this.operationDeadline) throw new AmtError('device_unreachable');
-    const response = await requestWsman({ ...this.options, body: requestDocument(resource, action, body) });
+    const response = await requestWsman({ ...this.options, body: requestDocument(resource, action, body), beforeSend });
     this.serverVersion ??= response.serverVersion;
-    if (response.status === 400 || response.status === 404 || response.status === 403) throw new SoapFault(response.status);
-    const { body: result } = parseSoap(response.body);
-    const fault = child(result, 'Fault', ns.soap);
-    if (response.status !== 200 || fault) throw new SoapFault(response.status, fault);
+    let result;
+    try {
+      ({ body: result } = parseSoap(response.body));
+    } catch (error) {
+      if ([400, 403, 404].includes(response.status)) throw new SoapFault(response.status);
+      throw error;
+    }
+    const faults = children(result, 'Fault', ns.soap);
+    if (response.status !== 200 || faults.length) {
+      throw new SoapFault(response.status, result.children.length === 1 ? faults[0] : null);
+    }
     return result;
   }
 
   async get(name) {
     const resource = resourceUri(name);
     const result = await this.#call(resource, `${ns.transfer}/Get`);
-    const direct = child(result, name, resource);
-    return direct ?? this.#expected(child(result, 'GetResponse', ns.transfer), name, resource);
+    const [payload] = result.children;
+    if (result.children.length !== 1) throw new AmtError('amt_error');
+    if (payload.name === name && payload.namespace === resource) return payload;
+    if (payload.name === 'GetResponse' && payload.namespace === ns.transfer && payload.children.length === 1) {
+      return this.#expected(payload, name, resource);
+    }
+    throw new AmtError('amt_error');
   }
 
-  async put(name, fields) {
+  async put(name, fields, beforeSend) {
     const resource = resourceUri(name);
     const values = Object.entries(fields).map(([key, item]) => `<r:${key}>${xmlText(item)}</r:${key}>`).join('');
-    await this.#call(resource, `${ns.transfer}/Put`, `<r:${name} xmlns:r="${resource}">${values}</r:${name}>`);
+    await this.#call(resource, `${ns.transfer}/Put`, `<r:${name} xmlns:r="${resource}">${values}</r:${name}>`, beforeSend);
   }
 
-  async invoke(name, method, fields = {}, references = {}) {
+  async invoke(name, method, fields = {}, references = {}, beforeSend) {
     const resource = resourceUri(name);
     const values = Object.entries(fields).map(([key, item]) => `<r:${key}>${xmlText(item)}</r:${key}>`).join('');
     const endpoints = Object.entries(references).map(([key, item]) => `<r:${key}>${item}</r:${key}>`).join('');
-    const result = await this.#call(resource, `${resource}/${method}`, `<r:${method}_INPUT xmlns:r="${resource}">${values}${endpoints}</r:${method}_INPUT>`);
+    const result = await this.#call(resource, `${resource}/${method}`, `<r:${method}_INPUT xmlns:r="${resource}">${values}${endpoints}</r:${method}_INPUT>`, beforeSend);
     return this.#expected(result, `${method}_OUTPUT`, resource);
   }
 

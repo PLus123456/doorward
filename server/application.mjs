@@ -5,6 +5,7 @@ import { openStore } from './store.mjs';
 import { openAudit } from './audit.mjs';
 import { createActiveRegistry } from './active.mjs';
 import { createIdentity } from './identity.mjs';
+import { migrateWebhookSettings } from './identity-settings.mjs';
 import { ApiError } from './errors.mjs';
 import { recordDenial } from './audit-routing.mjs';
 import { StartupError } from './ops-log.mjs';
@@ -117,6 +118,7 @@ export async function launch(config, install = () => ({})) {
   }
   try {
     try { audit = openAudit(config,store); } catch (error) { throw new StartupError('audit_open',error); }
+    try { migrateWebhookSettings(store, config); } catch (error) { throw new StartupError('data_open',error); }
     runtime = {config,store,audit,active:createActiveRegistry(),version:'1.0.0',startedAt:new Date().toISOString()};
     runtime.identity = createIdentity(runtime);
     function context(req, res) {

@@ -1,10 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
+import { beginAuditOperation } from './audit-operation.mjs';
 import { ApiError } from './errors.mjs';
 import * as amtTransport from './amt/transport.mjs';
 import { readConsent, invokeConsent } from './amt/client.mjs';
-import { AdvancedRequestError, advancedOperationSucceeded, containsPassword, parseAdvancedMessage } from './relay/advanced.mjs';
+import { BootSafetyError, requireSafeBoot } from './amt/power.mjs';
+import { Wsman } from './amt/soap.mjs';
+import { AdvancedRequestError, advancedOperationOutcome, containsPassword, parseAdvancedMessage } from './relay/advanced.mjs';
 import { openRedirection } from './relay/redirection.mjs';
 
 const ticketPath = '/api/stream-tickets';
@@ -490,12 +493,6 @@ export function createRelay(runtime, transport = amtTransport) {
       });
     }
 
-    function auditOperation(operation, ok, status) {
-      if (!operation.write) return;
-      const { object, method } = operation;
-      ctx.audit('advanced.op', `高级控制台执行 ${method}。`, ok, { object, method, status }, device);
-    }
-
     function inputAdvanced(data, binary) {
       if (pending) {
         auditDenial('busy');
@@ -516,30 +513,53 @@ export function createRelay(runtime, transport = amtTransport) {
       run(async () => {
         const passwords = new Set();
         let upstreamAttempt;
+        let bootTarget;
         const resolveTarget = () => {
           const target = destination(deviceId, kind);
+          if (request.bootCheck) {
+            if (bootTarget && !sameEndpoint(target, bootTarget)) throw forbidden();
+            bootTarget ??= target;
+          }
           const { revision, authGeneration } = target;
           upstreamAttempt = { revision, authGeneration };
           if (target.password) passwords.add(target.password);
           return target;
         };
         const signal = controller.signal;
+        const { object, method, write } = request.operation;
+        const beforeSend = write ? () => { if (!authorize()) throw forbidden(); } : undefined;
+        let finish;
         let reply;
         try {
+          if (request.bootCheck) await requireSafeBoot(new Wsman({ resolveTarget, signal }));
+          if (write) {
+            if (!authorize()) return;
+            finish = beginAuditOperation(ctx.audit.bind(ctx), {
+              type: 'advanced.op', summary: `高级控制台执行 ${method}。`, details: { object, method }, device,
+            });
+          }
           reply = request.storage
-            ? await transport.requestAmtStorage({ ...request.storage, resolveTarget, signal })
-            : await transport.requestWsman({ body: request.body, resolveTarget, signal });
+            ? await transport.requestAmtStorage({ ...request.storage, resolveTarget, signal, beforeSend })
+            : await transport.requestWsman({ body: request.body, resolveTarget, signal, beforeSend });
         } catch (error) {
+          if (error instanceof BootSafetyError) {
+            auditDenial(error.hazardous ? 'destructive_operation' : 'not_available');
+            if (authorize()) send(JSON.stringify({ status: error.hazardous ? 403 : 409, body: '' }), false);
+            return;
+          }
           if (error instanceof amtTransport.AmtTimeoutError) {
-            auditOperation(request.operation, false, 504);
+            finish?.('unknown', { status: 504 });
             if (authorize()) send(JSON.stringify({ status: 504, body: '' }), false);
             return;
           }
-          auditOperation(request.operation, false, error instanceof ApiError ? error.status : 502);
-          if (error instanceof amtTransport.AmtError && error.code === 'amt_auth_failed') reportAuthFailure(upstreamAttempt);
+          const authenticationFailed = error instanceof amtTransport.AmtError && error.code === 'amt_auth_failed';
+          finish?.(authenticationFailed || error instanceof ApiError ? 'failed' : 'unknown', {
+            status: error instanceof ApiError ? error.status : 502,
+          });
+          if (authenticationFailed) reportAuthFailure(upstreamAttempt);
           throw error;
         }
-        if (request.operation.write) auditOperation(request.operation, advancedOperationSucceeded(request, reply), reply.status);
+        finish?.(advancedOperationOutcome(request, reply), { status: reply.status });
         if (!authorize()) return;
         noteConnection();
         if (containsPassword(reply.body, passwords, !request.storage)) {

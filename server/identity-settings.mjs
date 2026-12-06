@@ -1,5 +1,6 @@
 import { isIP } from 'node:net';
-import { normalizeWebhookUrl } from './config.mjs';
+import { auditStateChange } from './audit-operation.mjs';
+import { normalizeWebhookUrl, webhookMarkerUrl } from './config.mjs';
 import { ApiError } from './errors.mjs';
 import { formatAllowedTargets } from './targets.mjs';
 
@@ -10,7 +11,7 @@ const defaults = Object.freeze({
   maxLoginFailures: 5,
   lockoutMin: 15,
   requireTotp: true,
-  notifyWebhookUrl: '',
+  notifyWebhookId: '',
   defaultDesktopQuality: 'color64k',
 });
 
@@ -30,16 +31,31 @@ export function expiresAt(session, settings) {
   return session.createdAt + settings.maxSessionHours * 60 * minute;
 }
 
-function webhookDestination(value, config) {
-  const url = normalizeWebhookUrl(value);
-  return url === '' || url === config.webhookUrl ? url : null;
+export function migrateWebhookSettings(store, config) {
+  const { settings } = store.state;
+  const legacy = Object.hasOwn(settings, 'notifyWebhookUrl');
+  const savedId = settings.notifyWebhookId;
+  if (!legacy && (savedId === undefined || savedId === '')) return;
+
+  const target = config.webhookUrl;
+  const id = target ? store.webhookDestinationId(target) : '';
+  if (!legacy && savedId === id) return;
+
+  const legacyEnabled = legacy && savedId === undefined && normalizeWebhookUrl(settings.notifyWebhookUrl) === target;
+  store.update(state => {
+    delete state.settings.notifyWebhookUrl;
+    if (id && (savedId === id || legacyEnabled)) state.settings.notifyWebhookId = id;
+    else delete state.settings.notifyWebhookId;
+  });
 }
 
-function validatePatch(body, config) {
+function validatePatch(body, target, webhookId, marker) {
   const fields = {};
   const patch = {};
   for (const key of Object.keys(body)) {
-    if (!Object.hasOwn(defaults, key)) fields.settings = '包含不支持的设置项。';
+    if (key !== 'notifyWebhookUrl' && (key === 'notifyWebhookId' || !Object.hasOwn(defaults, key))) {
+      fields.settings = '包含不支持的设置项。';
+    }
   }
   for (const [key, range] of Object.entries(numberFields)) {
     if (!Object.hasOwn(body, key)) continue;
@@ -60,9 +76,16 @@ function validatePatch(body, config) {
     else fields.defaultDesktopQuality = '请选择远程桌面默认画质。';
   }
   if (Object.hasOwn(body, 'notifyWebhookUrl')) {
-    const url = webhookDestination(body.notifyWebhookUrl, config);
-    if (url !== null) patch.notifyWebhookUrl = url;
-    else fields.notifyWebhookUrl = '请填写服务器配置允许的完整通知地址，或留空。';
+    const value = body.notifyWebhookUrl;
+    const url = normalizeWebhookUrl(value);
+    if (url === '') patch.notifyWebhookId = '';
+    else if (webhookId && (value === 'configured' || url === target || url === marker)) {
+      patch.notifyWebhookId = webhookId;
+    } else {
+      fields.notifyWebhookUrl = webhookId
+        ? '请使用当前服务器配置允许的通知地址，或关闭通知。'
+        : '请先在服务器配置文件中设置通知地址。';
+    }
   }
   if (Object.keys(fields).length) {
     throw new ApiError(422, 'validation', fields.notifyWebhookUrl ?? '请检查输入。', { fields });
@@ -70,9 +93,8 @@ function validatePatch(body, config) {
   return patch;
 }
 
-async function testWebhook(config, url) {
-  const target = webhookDestination(url, config);
-  if (!target) return { ok: false, message: '请先保存服务器允许的通知地址。' };
+async function testWebhook(target) {
+  if (!target) return { ok: false, message: '请先配置并启用通知。' };
   try {
     const response = await fetch(target, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(4000),
@@ -90,21 +112,33 @@ async function testWebhook(config, url) {
 export function createSettingsRoutes(runtime, requireAdmin) {
   const { store, config } = runtime;
   const clock = runtime.now ?? Date.now;
+  const target = config.webhookUrl;
+  const webhookId = target ? store.webhookDestinationId(target) : '';
+  const marker = webhookMarkerUrl + webhookId;
+
+  const webhookEnabled = savedId => webhookId !== '' && savedId === webhookId;
+  function asSettings(settings) {
+    const { notifyWebhookId, ...visible } = settings;
+    return { ...visible, notifyWebhookUrl: webhookEnabled(notifyWebhookId) ? marker : '' };
+  }
 
   return {
     'GET /api/settings': ctx => {
       requireAdmin(ctx);
-      ctx.send(200, settingsOf(store.state));
+      ctx.send(200, asSettings(settingsOf(store.state)));
     },
     'PATCH /api/settings': ctx => {
       requireAdmin(ctx);
-      const patch = validatePatch(ctx.body, config);
+      const patch = validatePatch(ctx.body, target, webhookId, marker);
       const now = clock();
-      const { settings, fields, changes, expired, requireEnrollment } = store.update(state => {
-        const previous = settingsOf(state);
+      const previous = settingsOf(store.state);
+      const settings = { ...previous, ...patch };
+      const previousVisible = asSettings(previous);
+      const visible = asSettings(settings);
+      const fields = Object.keys(visible).filter(key => visible[key] !== previousVisible[key]);
+      const expired = [];
+      const apply = () => store.update(state => {
         Object.assign(state.settings, patch);
-        const settings = settingsOf(state);
-        const expired = [];
         state.sessions = state.sessions.filter(session => {
           const wasLive = runtime.identity.sessionIsLive(session, previous, now);
           if (wasLive && session.id === ctx.session?.id) {
@@ -115,25 +149,29 @@ export function createSettingsRoutes(runtime, requireAdmin) {
           if (!live) expired.push(session.id);
           return live;
         });
-        const requireEnrollment = settings.requireTotp && !previous.requireTotp;
-        const fields = Object.keys(patch).filter(key => settings[key] !== previous[key]);
-        // 通知地址可能带私密路径或查询参数，只记录是否变更。
-        const changes = Object.fromEntries(fields.map(key => {
-          const change = key === 'notifyWebhookUrl' ? { changed: true } : { before: previous[key], after: settings[key] };
-          return [key, change];
-        }));
-        return { settings, fields, changes, expired, requireEnrollment };
       });
-      for (const id of expired) runtime.active?.revokeSession(id);
-      if (requireEnrollment) {
-        for (const user of store.state.users) if (!user.totp) runtime.active?.revokeUser(user.id);
+      const revokeExpired = () => {
+        for (const id of expired) runtime.active?.revokeSession(id);
+        if (settings.requireTotp && !previous.requireTotp) {
+          for (const user of store.state.users) if (!user.totp) runtime.active?.revokeUser(user.id);
+        }
+      };
+      if (fields.length) {
+        // 通知设置只记是否变更，内部绑定也不进入日志。
+        const changes = Object.fromEntries(fields.map(key => [key, key === 'notifyWebhookUrl'
+          ? { changed: true } : { before: previousVisible[key], after: visible[key] }]));
+        auditStateChange(ctx.audit.bind(ctx), {
+          type: 'settings.update', summary: '修改系统设置', details: { fields, changes },
+        }, apply, revokeExpired);
+      } else {
+        apply();
+        revokeExpired();
       }
-      if (fields.length) ctx.audit('settings.update', '修改系统设置', true, { fields, changes });
-      ctx.send(200, settings);
+      ctx.send(200, visible);
     },
     'POST /api/settings/test-webhook': async ctx => {
       requireAdmin(ctx);
-      ctx.send(200, await testWebhook(config, settingsOf(store.state).notifyWebhookUrl));
+      ctx.send(200, await testWebhook(webhookEnabled(store.state.settings.notifyWebhookId) ? target : ''));
     },
     'GET /api/system': ctx => {
       requireAdmin(ctx);

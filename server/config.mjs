@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isIP } from 'node:net';
 
+const webhookMarkerHost = 'configured-webhook.invalid';
+export const webhookMarkerUrl = `https://${webhookMarkerHost}/`;
+
 function invalid(field) {
   throw new Error(`服务器配置字段无效：${field}`);
 }
@@ -33,7 +36,11 @@ export function normalizeWebhookUrl(value) {
 function configuredWebhook(raw) {
   const field = Object.hasOwn(raw, 'webhookUrl') ? 'webhookUrl' : 'webhookOrigin';
   const url = normalizeWebhookUrl(raw[field] ?? '');
-  if (url === null || (field === 'webhookOrigin' && url && url !== new URL(url).origin + '/')) invalid(field);
+  if (url === null) invalid(field);
+  if (url) {
+    const { hostname, origin } = new URL(url);
+    if (hostname.replace(/\.$/, '') === webhookMarkerHost || (field === 'webhookOrigin' && url !== origin + '/')) invalid(field);
+  }
   return url;
 }
 

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { advancedOperationSucceeded, checkDestructivePolicy, checkSoapRequest, containsPassword, parseAdvancedMessage } from '../relay/advanced.mjs';
+import { advancedOperationOutcome, checkDestructivePolicy, checkSoapRequest, containsPassword, parseAdvancedMessage } from '../relay/advanced.mjs';
 import { soapDocument } from '../amt/soap.mjs';
 
 const addressing = 'http://schemas.xmlsoap.org/ws/2004/08/addressing';
@@ -93,10 +93,17 @@ test('高级审计分类只返回已知协议标识与固件操作结果', () =>
   assert.deepEqual(request.operation, { object: 'CIM_PowerManagementService', method: 'RequestPowerStateChange', write: true });
   const result = (returnValue) => Buffer.from(soapDocument('',
     `<r:RequestPowerStateChange_OUTPUT xmlns:r="${resource}"><r:ReturnValue>${returnValue}</r:ReturnValue></r:RequestPowerStateChange_OUTPUT>`));
-  assert.equal(advancedOperationSucceeded(request, { status: 200, body: result(0) }), true);
-  assert.equal(advancedOperationSucceeded(request, { status: 200, body: result(1) }), false);
-  assert.equal(advancedOperationSucceeded(request, { status: 200, body: Buffer.alloc(0) }), false);
-  assert.equal(advancedOperationSucceeded(request, { status: 504, body: Buffer.alloc(0) }), false);
+  assert.equal(advancedOperationOutcome(request, { status: 200, body: result(0) }), 'succeeded');
+  assert.equal(advancedOperationOutcome(request, { status: 200, body: result(1) }), 'failed');
+  assert.equal(advancedOperationOutcome(request, { status: 200, body: result(4096) }), 'accepted');
+  assert.equal(advancedOperationOutcome(request, { status: 200, body: Buffer.alloc(0) }), 'unknown');
+  assert.equal(advancedOperationOutcome(request, { status: 504, body: Buffer.alloc(0) }), 'unknown');
+  const settings = `${intel}AMT_GeneralSettings`;
+  const put = checkSoapRequest(envelope(settings, `${transfer}/Put`, `<AMT_GeneralSettings xmlns="${settings}"/>`));
+  const writeAck = Buffer.from(soapDocument('', `<PutResponse xmlns="${transfer}"/>`));
+  const readAck = Buffer.from(soapDocument(`<a:Action>${transfer}/GetResponse</a:Action>`, `<AMT_GeneralSettings xmlns="${settings}"/>`));
+  assert.equal(advancedOperationOutcome(put, { status: 200, body: writeAck }), 'succeeded');
+  assert.equal(advancedOperationOutcome(put, { status: 200, body: readAck }), 'unknown');
   const extension = `${intel}AMT_ExampleExtension`;
   assert.deepEqual(checkSoapRequest(envelope(extension, `${extension}/ExampleMethod`, `<ExampleMethod_INPUT xmlns="${extension}"/>`)).operation,
     { object: 'WS-Man', method: 'Invoke', write: true });

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { launch } from '../application.mjs';
 import { parseConfig } from '../config.mjs';
+import { ApiError } from '../errors.mjs';
 import { createFirstAdmin } from '../identity.mjs';
+import { startServer } from '../service.mjs';
 import { initKey } from '../store.mjs';
 
 function syntheticPassword() {
@@ -130,4 +132,107 @@ test('真实 HTTP 审计按角色隔离，CSV 可取消且保护公式，已知 
   const blocked = await admin('POST', '/api/users', { username: blockedUser, displayName: '断言账户', role: 'viewer' });
   assert.equal(blocked.status, 503);
   assert.ok(store.state.users.every((user) => user.username !== blockedUser));
+});
+
+test('设备、设置和用户写入须先落审计意图，结果写失败仍保留已落盘的意图', { timeout: 15_000 }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'amt-intent-http-'));
+  let app;
+  t.after(async () => {
+    try { await app?.close(); } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+  const host = '192.0.2.10';
+  const dataDir = join(directory, 'data');
+  const config = parseConfig({
+    mode: 'demo', port: 0, allowHttp: true, dataDir, keyFile: join(directory, 'key'),
+    localFake: { host, wsmanSocket: join(directory, 'fake.sock'), redirectionSocket: join(directory, 'redir.sock') },
+    allowedTargets: [{ address: host, ports: [16992, 16994] }],
+  });
+  initKey(config);
+  app = await startServer(config);
+  const { store, audit } = app.runtime;
+  store.update(state => { state.settings.requireTotp = false; });
+  const account = { username: 'intentadmin', displayName: '测试管理员', password: syntheticPassword() };
+  await createFirstAdmin(app.runtime, account);
+  const admin = client(app.origin);
+  assert.equal((await admin('POST', '/api/auth/login', account)).status, 200);
+  assert.equal((await admin('GET', '/api/session')).status, 200);
+  const device = { name: '假设备', host, amtUser: 'fake', amtPassword: syntheticPassword() };
+  const user = { username: 'intentviewer', displayName: '测试查看者', role: 'viewer' };
+  const operations = [
+    ['POST', '/api/devices', device, 'device.create', state => state.devices.length !== 0, 201],
+    ['PATCH', '/api/settings', { idleTimeoutMin: 20 }, 'settings.update', state => state.settings.idleTimeoutMin === 20, 200],
+    ['POST', '/api/users', user, 'user.create', state => state.users.some(entry => entry.username === user.username), 201],
+  ];
+  const storedState = () => JSON.parse(readFileSync(join(dataDir, 'state.json'), 'utf8'));
+  const originalRecord = audit.record;
+  let failPhase = 'requested';
+  const observe = t.mock.method(audit, 'record', event => {
+    const operation = operations.find(([, , , type]) => type === event.type);
+    if (operation) {
+      const [, , , type, isApplied] = operation;
+      const phase = event.details.phase;
+      assert.equal(isApplied(storedState()), phase === 'result', `${type} 的 ${phase} 发生在错误的落盘时点`);
+      if (phase === failPhase) throw new ApiError(503, 'internal', '操作记录暂时无法写入。');
+    }
+    return originalRecord(event);
+  });
+  try {
+    for (const [method, path, body, , isApplied] of operations) {
+      assert.equal((await admin(method, path, body)).status, 503);
+      assert.equal(isApplied(storedState()), false);
+    }
+    failPhase = undefined;
+    for (const [method, path, body, , isApplied, status] of operations.slice(0, 2)) {
+      assert.equal((await admin(method, path, body)).status, status);
+      assert.equal(isApplied(storedState()), true);
+    }
+    failPhase = 'result';
+    assert.equal((await admin('POST', '/api/users', user)).status, 503);
+    assert.equal(operations[2][4](storedState()), true);
+  } finally {
+    observe.mock.restore();
+  }
+  const [savedDevice] = store.state.devices;
+  let disconnected;
+  const { active } = app.runtime;
+  active.add({ id: 'test-stream', deviceId: savedDevice.id }, {
+    close(reason) {
+      disconnected = reason;
+      active.remove('test-stream');
+    },
+  });
+  const originalUpdate = store.update;
+  const unconfirmed = t.mock.method(store, 'update', change => {
+    const result = originalUpdate(change);
+    if (store.state.devices[0].credential !== savedDevice.credential) {
+      // 模拟状态已发布、目录最后一次同步返回故障。
+      throw Object.assign(new ApiError(503, 'internal', '状态暂时无法确认。'), { installed: true });
+    }
+    return result;
+  });
+  const replacedPassword = syntheticPassword();
+  try {
+    assert.equal((await admin('PATCH', `/api/devices/${savedDevice.id}`, { amtPassword: replacedPassword })).status, 503);
+    assert.equal(disconnected, 'denied');
+    assert.notEqual(storedState().devices[0].credential, savedDevice.credential);
+  } finally {
+    unconfirmed.mock.restore();
+  }
+
+  const records = (await admin('GET', '/api/audit?type=device.create,device.update,settings.update,user.create&pageSize=100')).data.items;
+  for (const type of ['device.create', 'settings.update']) {
+    const [result, intent] = records.filter(record => record.type === type);
+    assert.equal(result.details.phase, 'result');
+    assert.equal(result.details.outcome, 'succeeded');
+    assert.equal(intent.details.phase, 'requested');
+    assert.equal(intent.details.operationId, result.details.operationId);
+  }
+  const [pending, ...unexpected] = records.filter(record => record.type === 'user.create' && record.details.username === user.username);
+  assert.deepEqual(unexpected, []);
+  assert.equal(pending.details.phase, 'requested');
+  const [unknown, replacement] = records.filter(record => record.type === 'device.update');
+  assert.equal(unknown.details.outcome, 'unknown');
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.details.operationId, replacement.details.operationId);
+  for (const secret of [device.amtPassword, replacedPassword]) assert.equal(JSON.stringify(records).includes(secret), false);
 });

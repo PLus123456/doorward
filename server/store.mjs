@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync,
@@ -13,8 +13,8 @@ const PRIVATE_MODE = 0o600;
 const lockOwnerPattern = /^owner\.([1-9][0-9]*)\.[\da-f-]{36}$/;
 const bootIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const startTicksPattern = /^[0-9]{1,20}$/;
-const abandonedTempPattern = /^\.(?:state\.json|audit(?:-anon)?-checkpoint\.json)\.[\da-f-]{36}\.tmp$/;
-const persistedDataPattern = /^(?:state\.json|audit(?:-anon)?(?:-checkpoint\.json|\.[0-9]{16}\.jsonl))$/;
+const abandonedTempPattern = /^\.(?:state\.json|audit(?:-anon|-denied)?-checkpoint\.json)\.[\da-f-]{36}\.tmp$/;
+const persistedDataPattern = /^(?:state\.json|audit-denied-checkpoint\.json|audit(?:-anon)?(?:-checkpoint\.json|\.[0-9]{16}\.jsonl))$/;
 
 function lstatIfPresent(path) {
   try {
@@ -462,6 +462,10 @@ export function openStore(config) {
         } finally {
           updating = false;
         }
+      },
+      webhookDestinationId(target) {
+        assertOpen();
+        return createHmac('sha256', masterKey).update('amt-console/webhook-destination/v1\0').update(target).digest('base64url');
       },
       seal(plaintext, aad) {
         assertOpen();

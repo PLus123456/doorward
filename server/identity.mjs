@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { auditStateChange } from './audit-operation.mjs';
 import { ApiError } from './errors.mjs';
 import {
   createRecoveryCodes, dummyPasswordHash, findRecoveryCode, hashPassword, randomToken,
@@ -213,19 +214,21 @@ export async function createFirstAdmin(runtime, { username, displayName = userna
   const input = validateUserInput({ username, displayName, role: 'admin' }, true);
   assertStrongPassword(password, input.username);
   const alreadyConfigured = () => new ApiError(409, 'duplicate', '已创建过首个管理员。');
-  if (runtime.store.state.users.length || usernameTaken(runtime.store.state, input.username)) throw alreadyConfigured();
+  const { store, audit } = runtime;
+  const checkAvailable = () => {
+    if (store.state.users.length || usernameTaken(store.state, input.username)) throw alreadyConfigured();
+  };
+  checkAvailable();
   const passwordHash = await hashPassword(password);
-  const user = runtime.store.update(state => {
-    if (state.users.length || usernameTaken(state, input.username)) throw alreadyConfigured();
-    const admin = newUser(input, passwordHash, (runtime.now ?? Date.now)(), false);
-    state.users.push(admin);
-    return asUser(admin);
+  checkAvailable();
+  const admin = newUser(input, passwordHash, (runtime.now ?? Date.now)(), false);
+  const writeAudit = (type, summary, ok, details) => audit.record({
+    type, summary, ok, details, uid: admin.id, user: admin.username, ip: '本机',
   });
-  runtime.audit?.record({
-    type: 'user.create', uid: user.id, user: user.username, ip: '本机', ok: true,
-    summary: '通过命令行创建首个管理员', details: { username: user.username },
-  });
-  return user;
+  auditStateChange(writeAudit, {
+    type: 'user.create', summary: '通过命令行创建首个管理员', details: { username: admin.username },
+  }, () => store.update(state => { state.users.push(admin); }));
+  return asUser(admin);
 }
 
 export function createIdentity(runtime) {
@@ -543,12 +546,10 @@ export function createIdentity(runtime) {
   function logout(ctx) {
     const { session } = requireActor(ctx);
     const challenge = presentedHash(ctx, challengeCookie);
-    store.update(state => {
+    auditStateChange(ctx.audit.bind(ctx), { type: 'logout', summary: '退出登录' }, () => store.update(state => {
       state.sessions = state.sessions.filter(entry => entry.id !== session.id);
       state.challenges = state.challenges.filter(entry => entry.tokenHash !== challenge);
-    });
-    runtime.active?.revokeSession(session.id);
-    ctx.audit('logout', '退出登录');
+    }), () => runtime.active?.revokeSession(session.id));
     clearCookie(ctx, sessionCookie);
     clearCookie(ctx, challengeCookie);
     ctx.send(204);
@@ -584,13 +585,11 @@ export function createIdentity(runtime) {
   function deleteSession(ctx, id) {
     const { user, session, settings } = requireActor(ctx);
     const time = now();
-    store.update(state => {
-      const target = state.sessions.find(entry => entry.id === id && entry.userId === user.id);
-      if (!target || !sessionIsLive(target, settings, time)) throw notFound();
+    const target = store.state.sessions.find(entry => entry.id === id && entry.userId === user.id);
+    if (!target || !sessionIsLive(target, settings, time)) throw notFound();
+    auditStateChange(ctx.audit.bind(ctx), { type: 'logout', summary: '退出登录会话' }, () => store.update(state => {
       state.sessions = state.sessions.filter(entry => entry.id !== id);
-    });
-    runtime.active?.revokeSession(id);
-    ctx.audit('logout', '退出登录会话');
+    }), () => runtime.active?.revokeSession(id));
     if (id === session.id) clearCookie(ctx, sessionCookie);
     ctx.send(204);
   }
@@ -619,30 +618,30 @@ export function createIdentity(runtime) {
     if (settings.requireTotp && !user.totp) throw new ApiError(403, 'setup_required', '请先完成首次设置。');
     const factor = verifySecondFactor(user, ctx.body, time);
     if (user.totp && !factor) failLogin(ctx, keys, time, phase, badCode(), user);
-    store.update(state => {
+    auditStateChange(ctx.audit.bind(ctx), {
+      type: 'login.ok', summary: '再次验证身份', details: { authPhase: phase, route: 'POST /api/account/reauth' },
+    }, () => store.update(state => {
       const binding = requireActor(ctx, state);
       consumeFactor(binding.user, factor);
       binding.session.authenticatedAt = time;
       binding.session.lastSeenAt = Math.max(binding.session.lastSeenAt, time);
       clearFailures(state, keys);
-    });
-    forgetFailures(keys);
-    auditLogin(ctx, 'login.ok', '再次验证身份成功', phase, user);
+    }), () => forgetFailures(keys));
     ctx.send(204);
   }
 
   function rotateSession(ctx, update, type, summary, keys) {
     const time = now();
-    const replacement = store.update(state => {
+    const replacement = auditStateChange(ctx.audit.bind(ctx), { type, summary }, () => store.update(state => {
       const { user, session } = requireActor(ctx, state);
       update(user);
       clearFailures(state, keys);
       invalidateUser(state, user.id);
       return createSession(state, user, ctx, time, session);
+    }), () => {
+      forgetFailures(keys);
+      runtime.active?.revokeUser(ctx.user.id);
     });
-    forgetFailures(keys);
-    runtime.active?.revokeUser(ctx.user.id);
-    ctx.audit(type, summary);
     clearCookie(ctx, challengeCookie);
     setCookie(ctx, sessionCookie, replacement.token, replacement.age);
   }
@@ -664,20 +663,20 @@ export function createIdentity(runtime) {
 
   function beginEnrollment(ctx) {
     const time = now();
-    const { user, session } = requireActor(ctx);
-    if (user.totp) throw new ApiError(409, 'not_available', '两步验证已经开启。');
-    const aad = `totp-enrollment:${user.id}:${session.id}`;
-    let secret;
-    if (session.enrollment?.expiresAt > time) {
-      secret = store.unseal(session.enrollment.envelope, aad);
-    } else {
-      secret = randomBytes(20);
-      store.update(state => {
-        const binding = requireActor(ctx, state);
-        binding.session.enrollment = { envelope: store.seal(secret, aad), expiresAt: time + enrollmentMs };
-      });
-    }
-    ctx.send(200, totpSetup(user.username, secret));
+    const setup = store.update(state => {
+      const { user, session } = requireActor(ctx, state);
+      if (user.totp) throw new ApiError(409, 'not_available', '两步验证已经开启。');
+      const secret = randomBytes(20);
+      try {
+        const response = totpSetup(user.username, secret);
+        const aad = `totp-enrollment:${user.id}:${session.id}`;
+        session.enrollment = { envelope: store.seal(secret, aad), expiresAt: time + enrollmentMs };
+        return response;
+      } finally {
+        secret.fill(0);
+      }
+    });
+    ctx.send(200, setup);
   }
 
   function enableTotp(ctx) {
@@ -738,38 +737,46 @@ export function createIdentity(runtime) {
     if (usernameTaken(store.state, input.username)) throw duplicate();
     const tempPassword = randomToken();
     const passwordHash = await derive(hashPassword, tempPassword);
-    const user = store.update(state => {
-      requireManagement(ctx, state);
-      if (usernameTaken(state, input.username)) throw duplicate();
-      const created = newUser(input, passwordHash, now(), true);
+    requireManagement(ctx);
+    if (usernameTaken(store.state, input.username)) throw duplicate();
+    const created = newUser(input, passwordHash, now(), true);
+    auditStateChange(ctx.audit.bind(ctx), {
+      type: 'user.create', summary: '添加用户', details: { username: created.username, role: created.role },
+    }, () => store.update(state => {
       state.users.push(created);
-      return asUser(created);
-    });
-    ctx.audit('user.create', '添加用户', true, { username: user.username, role: user.role });
-    ctx.send(201, { user, tempPassword });
+    }));
+    ctx.send(201, { user: asUser(created), tempPassword });
   }
 
   function updateUser(ctx, id) {
     const actor = requireManagement(ctx);
     const input = validateUserInput(ctx.body, false);
-    const result = store.update(state => {
-      const user = userById(state, id);
-      const roleChanged = input.role !== undefined && input.role !== user.role;
-      const disabledChanged = input.disabled !== undefined && input.disabled !== user.disabled;
-      if (roleChanged || disabledChanged) guardAdminChange(state, actor, user);
-      Object.assign(user, input);
-      if (roleChanged || disabledChanged) invalidateUser(state, id);
-      return { user: asUser(user), revoked: roleChanged || disabledChanged };
+    const previous = userById(store.state, id);
+    const user = asUser({ ...previous, ...input });
+    const revoked = user.role !== previous.role || user.disabled !== previous.disabled;
+    if (revoked) guardAdminChange(store.state, actor, previous);
+    auditStateChange(ctx.audit.bind(ctx), {
+      type: 'user.update', summary: '修改用户', details: { username: user.username, role: user.role, disabled: user.disabled },
+    }, () => store.update(state => {
+      Object.assign(userById(state, id), input);
+      if (revoked) invalidateUser(state, id);
+    }), () => {
+      if (revoked) runtime.active?.revokeUser(id);
     });
-    if (result.revoked) runtime.active?.revokeUser(id);
-    ctx.audit('user.update', '修改用户', true, { username: result.user.username, role: result.user.role, disabled: result.user.disabled });
-    ctx.send(200, result.user);
+    ctx.send(200, user);
   }
 
-  function removeAccountFailures(state, username) {
-    const keys = accountLimitKeys(limitsWithPending(state), username);
-    clearFailures(state, keys);
-    return keys;
+  function changeAndRevokeAccount(ctx, type, summary, target, change) {
+    const { id, username } = target;
+    const keys = accountLimitKeys(limitsWithPending(store.state), username);
+    auditStateChange(ctx.audit.bind(ctx), { type, summary, details: { username } }, () => store.update(state => {
+      change(state, userById(state, id));
+      invalidateUser(state, id);
+      clearFailures(state, keys);
+    }), () => {
+      forgetFailures(keys);
+      runtime.active?.revokeUser(id);
+    });
   }
 
   async function resetPassword(ctx, id) {
@@ -777,50 +784,35 @@ export function createIdentity(runtime) {
     guardAgainstSelf(actor, userById(store.state, id));
     const tempPassword = randomToken();
     const passwordHash = await derive(hashPassword, tempPassword);
-    const { username, keys } = store.update(state => {
-      requireManagement(ctx, state);
-      const user = userById(state, id);
+    requireManagement(ctx);
+    const target = userById(store.state, id);
+    changeAndRevokeAccount(ctx, 'user.update', '重置用户密码', target, (_state, user) => {
       user.passwordHash = passwordHash;
       user.mustChangePassword = true;
       user.tempPasswordExpiresAt = now() + tempPasswordMs;
-      invalidateUser(state, id);
-      return { username: user.username, keys: removeAccountFailures(state, user.username) };
     });
-    forgetFailures(keys);
-    runtime.active?.revokeUser(id);
-    ctx.audit('user.update', '重置用户密码', true, { username });
     ctx.send(200, { tempPassword });
   }
 
   function resetTotp(ctx, id) {
     const actor = requireManagement(ctx);
-    const { username, keys } = store.update(state => {
-      const user = userById(state, id);
-      guardAgainstSelf(actor, user);
+    const target = userById(store.state, id);
+    guardAgainstSelf(actor, target);
+    changeAndRevokeAccount(ctx, 'user.update', '重置用户的两步验证', target, (_state, user) => {
       user.totp = null;
-      invalidateUser(state, id);
-      return { username: user.username, keys: removeAccountFailures(state, user.username) };
     });
-    forgetFailures(keys);
-    runtime.active?.revokeUser(id);
-    ctx.audit('user.update', '重置用户的两步验证', true, { username });
     ctx.send(204);
   }
 
   function deleteUser(ctx, id) {
     const actor = requireManagement(ctx);
-    const { username, keys } = store.update(state => {
-      const user = userById(state, id);
-      guardAdminChange(state, actor, user);
+    const target = userById(store.state, id);
+    guardAdminChange(store.state, actor, target);
+    changeAndRevokeAccount(ctx, 'user.delete', '删除用户', target, state => {
       state.users = state.users.filter(entry => entry.id !== id);
       state.retiredUsernames ??= [];
-      state.retiredUsernames.push(user.username);
-      invalidateUser(state, id);
-      return { username: user.username, keys: removeAccountFailures(state, user.username) };
+      state.retiredUsernames.push(target.username);
     });
-    forgetFailures(keys);
-    runtime.active?.revokeUser(id);
-    ctx.audit('user.delete', '删除用户', true, { username });
     ctx.send(204);
   }
 
