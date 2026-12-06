@@ -214,6 +214,8 @@ test('重开两步验证时只替换本会话的待绑定种子', async t => {
 
 test('锁定绑定来源，匿名审计只归属已知账号，正常来源仍可登录', async t => {
   const f = fixture(t);
+  // 审计轮转与身份使用同一测试时钟，避免跨分钟的检查点写入混入锁定计数。
+  t.mock.method(Date, 'now', f.now);
   const admin = await f.seed();
   f.runtime.store.update(state => { state.settings.maxLoginFailures = 3; });
   const updates = t.mock.method(f.runtime.store, 'update');

@@ -235,9 +235,16 @@ test('验收 26 · 本地命令解锁、重置两步验证、重置密码及增�
   assert.equal((await other.request('POST', '/api/auth/login', extraAdmin)).status, 200);
   assert.equal((await (await other.request('GET', '/api/session')).json()).user.role, 'admin');
 
-  const audit = app.runtime.audit.query(new URLSearchParams(), null);
+  const audit = app.runtime.audit.query(new URLSearchParams('pageSize=100'), null);
   const actions = audit.items.filter(record => record.user === null && record.details.actor === 'root' && record.details.via === 'local');
-  assert.deepEqual(new Set(actions.map(record => record.details.action)), new Set(['unlock', 'reset-totp', 'reset-password', 'create-admin']));
+  const expectedActions = ['unlock', 'reset-totp', 'reset-password', 'create-admin'];
+  assert.deepEqual(new Set(actions.map(record => record.details.action)), new Set(expectedActions));
+  for (const action of expectedActions) {
+    const pair = actions.filter(record => record.details.action === action);
+    assert.deepEqual(pair.map(record => record.details.phase), ['result', 'requested']);
+    assert.equal(pair[0].details.outcome, 'succeeded');
+    assert.equal(pair[0].details.operationId, pair[1].details.operationId);
+  }
   const scoped = app.runtime.audit.query(new URLSearchParams(), { id: 'app-account', username: 'root' });
   assert.equal(scoped.items.some(record => record.details.via === 'local'), false);
   const state = await readFile(join(local.raw.dataDir, 'state.json'), 'utf8');
