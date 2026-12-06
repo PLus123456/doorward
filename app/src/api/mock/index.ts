@@ -700,9 +700,17 @@ function createMockState() {
 
     async setupTotp() {
       const u = requireAuth();
+      if (u.totpEnabled) {
+        throw new ApiClientError(409, {
+          error: 'not_available',
+          message: '两步验证已经开启。',
+        });
+      }
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+      const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => alphabet[byte & 31]).join('');
       return {
-        otpauthUrl: `otpauth://totp/AMT:${encodeURIComponent(u.username)}?secret=JBSWY3DPEHPK3PXP&issuer=AMT`,
-        secret: 'JBSWY3DPEHPK3PXP',
+        otpauthUrl: `otpauth://totp/AMT:${encodeURIComponent(u.username)}?secret=${secret}&issuer=AMT`,
+        secret,
         qrSvg: MOCK_QR_SVG,
       };
     },
@@ -1477,10 +1485,15 @@ function createMockState() {
     async updateSettings(input) {
       return withMockReauth(() => {
         const me = requireAdmin();
+        const { notifyWebhookUrl, ...publicInput } = input;
         const next: Settings = {
           ...settings,
-          ...input,
+          ...publicInput,
         };
+        if (notifyWebhookUrl !== undefined) {
+          next.notifyWebhookUrl = notifyWebhookUrl ? 'https://configured-webhook.invalid/mock' : '';
+        }
+        const webhookChanged = next.notifyWebhookUrl !== settings.notifyWebhookUrl;
         if (next.idleTimeoutMin < 5) next.idleTimeoutMin = 5;
         if (next.idleTimeoutMin > 120) next.idleTimeoutMin = 120;
         if (next.maxSessionHours < 1) next.maxSessionHours = 1;
@@ -1493,7 +1506,7 @@ function createMockState() {
           type: 'settings.update',
           summary: '更新了安全设置',
           ok: true,
-          details: { ...input },
+          details: { ...publicInput, ...(webhookChanged ? { notifyWebhookUrl: { changed: true } } : {}) },
         });
         return { ...settings };
       });
@@ -1502,7 +1515,7 @@ function createMockState() {
     async testWebhook() {
       requireAdmin();
       if (!settings.notifyWebhookUrl.trim()) {
-        return { ok: false, message: '还没填写通知地址。' };
+        return { ok: false, message: '请先配置并启用通知。' };
       }
       return { ok: true, message: '测试通知已发送（mock）。' };
     },

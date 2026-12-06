@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { getApi } from '../../api';
 import { isApiError } from '../../api/client';
+import { useLogout } from '../../shell/LogoutBoundary';
 import {
   SESSION_QUERY_KEY,
   isUnauthenticatedError,
-  useLogout,
   useSession,
 } from '../../shell/session';
 import { Button, CopyText, ErrorState, Field, Icon, Skeleton } from '../../ui';
+import { useTotpSetup } from './useTotpSetup';
 import styles from './SetupPage.module.css';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -104,14 +105,7 @@ export function SetupPage() {
     Boolean(user?.mustEnrollTotp) &&
     recoveryCodes === null;
 
-  const totpSetupQuery = useQuery({
-    queryKey: ['totp-setup', user?.id],
-    queryFn: () => getApi().setupTotp(),
-    enabled: shouldLoadTotpSetup,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: 0,
-  });
+  const totpSetup = useTotpSetup(shouldLoadTotpSetup);
 
   if (sessionQuery.isPending) {
     return (
@@ -200,7 +194,7 @@ export function SetupPage() {
   }
 
   async function submitEnableTotp(digits: string) {
-    if (totpSubmittingRef.current) return;
+    if (totpSubmittingRef.current || digits.length !== 6 || !totpSetup.data) return;
 
     totpSubmittingRef.current = true;
     setTotpSubmitting(true);
@@ -208,6 +202,7 @@ export function SetupPage() {
 
     try {
       const res = await getApi().enableTotp({ code: digits });
+      totpSetup.reset();
       totpSubmittingRef.current = false;
       setTotpSubmitting(false);
       setRecoveryCodes(res.recoveryCodes);
@@ -238,6 +233,13 @@ export function SetupPage() {
   function handleTotpSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     void submitEnableTotp(totpCode);
+  }
+
+  function restartTotpSetup() {
+    if (totpSubmittingRef.current) return;
+    setTotpCode('');
+    setTotpError(null);
+    totpSetup.start();
   }
 
   async function handleCopyAllCodes() {
@@ -332,7 +334,7 @@ export function SetupPage() {
       );
     }
 
-    if (totpSetupQuery.isPending) {
+    if (totpSetup.isPending) {
       return (
         <div className={styles.card} aria-busy="true">
           <h1 className={styles.title}>开启两步验证</h1>
@@ -342,19 +344,19 @@ export function SetupPage() {
       );
     }
 
-    if (totpSetupQuery.error || !totpSetupQuery.data) {
-      const message = isApiError(totpSetupQuery.error)
-        ? totpSetupQuery.error.message
+    if (totpSetup.error || !totpSetup.data) {
+      const message = isApiError(totpSetup.error)
+        ? totpSetup.error.message
         : '加载两步验证配置失败，请重试';
       return (
         <div className={styles.card}>
           <h1 className={styles.title}>开启两步验证</h1>
-          <ErrorState message={message} onRetry={() => void totpSetupQuery.refetch()} />
+          <ErrorState message={message} onRetry={restartTotpSetup} />
         </div>
       );
     }
 
-    const setup = totpSetupQuery.data;
+    const setup = totpSetup.data;
 
     return (
       <form className={styles.card} onSubmit={handleTotpSubmit} noValidate>
@@ -367,6 +369,10 @@ export function SetupPage() {
 
         <CopyText text={setup.secret} />
 
+        <Button variant="ghost" disabled={totpSubmitting} onClick={restartTotpSetup}>
+          重新生成二维码
+        </Button>
+
         <Field
           label="6 位验证码"
           type="text"
@@ -377,6 +383,7 @@ export function SetupPage() {
           mono
           value={totpCode}
           onChange={handleTotpCodeChange}
+          disabled={totpSubmitting}
         />
 
         {totpError ? (
@@ -406,8 +413,7 @@ export function SetupPage() {
           <div className={styles.topBarRight}>
             <Button
               variant="ghost"
-              loading={logout.isPending}
-              onClick={() => logout.mutate()}
+              onClick={logout}
             >
               退出
             </Button>

@@ -216,6 +216,7 @@ describe('Settings pages', () => {
   });
 
   it('安全设置：保存后用返回值回填并提示变化字段，支持校验错误与测试通知', async () => {
+    const legacyWebhook = 'https://notification.invalid/legacy-fixture';
     const initial: Settings = {
       idleTimeoutMin: 30,
       maxSessionHours: 12,
@@ -223,36 +224,41 @@ describe('Settings pages', () => {
       lockoutMin: 15,
       requireTotp: false,
       defaultDesktopQuality: 'color64k',
-      notifyWebhookUrl: '',
+      notifyWebhookUrl: legacyWebhook,
     };
+    const updateSettings = vi.fn(async (input: Partial<Settings>) => {
+      if (input.maxLoginFailures === 99) {
+        throw new ApiClientError(422, {
+          error: 'validation',
+          message: '表单里有字段没填好。',
+          fields: { maxLoginFailures: '不能大于 20。' },
+        });
+      }
+      return {
+        ...initial,
+        ...input,
+        idleTimeoutMin: 5,
+        requireTotp: true,
+        defaultDesktopQuality: 'gray' as const,
+      };
+    });
 
     setApi({
       ...realApi,
       getSession: async () => makeSession(),
       getSettings: async () => initial,
-      updateSettings: async (input) => {
-        if (input.maxLoginFailures === 99) {
-          throw new ApiClientError(422, {
-            error: 'validation',
-            message: '表单里有字段没填好。',
-            fields: { maxLoginFailures: '不能大于 20。' },
-          });
-        }
-        return {
-          ...initial,
-          ...input,
-          idleTimeoutMin: 5,
-          requireTotp: true,
-          defaultDesktopQuality: 'gray',
-        };
-      },
-      testWebhook: async () => ({ ok: false, message: '还没填写通知地址。' }),
+      updateSettings,
+      testWebhook: async () => ({ ok: true, message: '测试通知已发送。' }),
     });
 
     renderWithProviders(<SecuritySettingsPage />, '/settings/security');
 
     const idleInput = (await screen.findByLabelText('闲置自动退出（分钟）')) as HTMLInputElement;
+    const webhookSwitch = screen.getByRole('switch', { name: '告警通知（Webhook）' });
     expect(idleInput.value).toBe('30');
+    expect(webhookSwitch).toBeChecked();
+    expect(screen.queryByDisplayValue(legacyWebhook)).not.toBeInTheDocument();
+    expect(screen.queryByText(legacyWebhook)).not.toBeInTheDocument();
 
     // 先触发字段校验错误
     fireEvent.change(screen.getByLabelText('连续输错锁定次数'), { target: { value: '99' } });
@@ -269,10 +275,27 @@ describe('Settings pages', () => {
     expect(screen.getByText('保存后已调整为 5')).toBeInTheDocument();
     expect(screen.getByText('保存后已调整为 开')).toBeInTheDocument();
     expect(screen.getByText('保存后已调整为 灰度')).toBeInTheDocument();
+    expect(updateSettings.mock.lastCall?.[0]).not.toHaveProperty('notifyWebhookUrl');
+
+    fireEvent.click(webhookSwitch);
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(updateSettings.mock.lastCall?.[0].notifyWebhookUrl).toBe('');
+      expect(screen.getByRole('button', { name: '保存' })).toBeEnabled();
+    });
+    expect(webhookSwitch).not.toBeChecked();
+
+    fireEvent.click(webhookSwitch);
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(updateSettings.mock.lastCall?.[0].notifyWebhookUrl).toBe('configured');
+      expect(screen.getByRole('button', { name: '保存' })).toBeEnabled();
+    });
+    expect(webhookSwitch).toBeChecked();
 
     // 发一条测试
     fireEvent.click(screen.getByRole('button', { name: '发送测试' }));
-    expect(await screen.findByText('还没填写通知地址。')).toBeInTheDocument();
+    expect(await screen.findByText('测试通知已发送。')).toBeInTheDocument();
   });
 
   it('系统设置：只读展示系统信息与配置文件提示', async () => {

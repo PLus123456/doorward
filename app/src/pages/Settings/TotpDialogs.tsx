@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { TotpSetup } from '@contract';
+import { useQueryClient } from '@tanstack/react-query';
 import { getApi } from '../../api';
 import { isApiError, isReauthCancelledError } from '../../api/client';
 import { SESSION_QUERY_KEY, isUnauthenticatedError } from '../../shell/session';
+import { useTotpSetup } from '../Setup/useTotpSetup';
 import {
   Button,
   CopyText,
@@ -15,8 +15,6 @@ import {
   useToast,
 } from '../../ui';
 import styles from './TotpDialogs.module.css';
-
-const TOTP_SETUP_QUERY_KEY = ['account-totp-setup'] as const;
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -60,6 +58,10 @@ export interface TotpDialogProps {
 
 /** 开启两步验证弹窗：扫码绑定、校验验证码并展示恢复码 */
 export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
+  return open ? <EnableTotpForm onClose={onClose} /> : null;
+}
+
+function EnableTotpForm({ onClose }: Pick<TotpDialogProps, 'onClose'>) {
   const queryClient = useQueryClient();
   const formId = useId();
 
@@ -75,26 +77,6 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
   const [finishError, setFinishError] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
-  // 关闭时重置临时状态并清除密钥缓存，确保下次打开重新生成
-  useEffect(() => {
-    if (!open) {
-      setTotpCode('');
-      setTotpError(null);
-      setTotpSubmitting(false);
-      totpSubmittingRef.current = false;
-      setRecoveryCodes(null);
-      setSavedConfirmed(false);
-      setCopiedCodes(false);
-      setFinishing(false);
-      setFinishError(null);
-      queryClient.removeQueries({ queryKey: TOTP_SETUP_QUERY_KEY });
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    }
-  }, [open, queryClient]);
-
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -103,23 +85,16 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
     };
   }, []);
 
-  const setupQuery = useQuery<TotpSetup>({
-    queryKey: TOTP_SETUP_QUERY_KEY,
-    queryFn: () => getApi().setupTotp(),
-    enabled: open && recoveryCodes === null,
-    retry: false,
-    staleTime: Infinity,
-    gcTime: 0,
-  });
+  const setup = useTotpSetup(recoveryCodes === null);
 
   function handleSafeClose() {
     if (recoveryCodes !== null) return;
-    if (totpSubmitting || finishing) return;
+    if (totpSubmittingRef.current || finishing) return;
     onClose();
   }
 
   async function submitEnableTotp(digits: string) {
-    if (totpSubmittingRef.current) return;
+    if (totpSubmittingRef.current || digits.length !== 6 || !setup.data) return;
 
     totpSubmittingRef.current = true;
     setTotpSubmitting(true);
@@ -127,6 +102,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
 
     try {
       const res = await getApi().enableTotp({ code: digits });
+      setup.reset();
       totpSubmittingRef.current = false;
       setTotpSubmitting(false);
       setRecoveryCodes(res.recoveryCodes);
@@ -157,6 +133,13 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
   function handleEnableSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     void submitEnableTotp(totpCode);
+  }
+
+  function restartTotpSetup() {
+    if (totpSubmittingRef.current) return;
+    setTotpCode('');
+    setTotpError(null);
+    setup.start();
   }
 
   async function handleCopyAllCodes() {
@@ -201,7 +184,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
   if (recoveryCodes !== null) {
     return (
       <Dialog
-        open={open}
+        open
         onClose={handleSafeClose}
         title="恢复码"
         maxWidth={440}
@@ -265,7 +248,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
       <Button variant="secondary" onClick={handleSafeClose} disabled={totpSubmitting}>
         取消
       </Button>
-      {setupQuery.data ? (
+      {setup.data ? (
         <Button variant="primary" type="submit" form={formId} loading={totpSubmitting}>
           开启两步验证
         </Button>
@@ -275,35 +258,39 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
 
   return (
     <Dialog
-      open={open}
+      open
       onClose={handleSafeClose}
       title="开启两步验证"
       maxWidth={440}
       closeOnOverlayClick={!totpSubmitting}
       footer={footer}
     >
-      {setupQuery.isPending ? (
+      {setup.isPending ? (
         <div className={styles.stack} aria-busy="true">
           <Skeleton width={160} height={160} />
           <Skeleton lines={2} />
         </div>
-      ) : setupQuery.error || !setupQuery.data ? (
+      ) : setup.error || !setup.data ? (
         <ErrorState
           message={
-            isApiError(setupQuery.error)
-              ? setupQuery.error.message
+            isApiError(setup.error)
+              ? setup.error.message
               : '获取两步验证配置失败，请重试'
           }
-          onRetry={() => void setupQuery.refetch()}
+          onRetry={restartTotpSetup}
         />
       ) : (
         <form id={formId} className={styles.form} onSubmit={handleEnableSubmit} noValidate>
           <div
             className={styles.qrBox}
-            dangerouslySetInnerHTML={{ __html: setupQuery.data.qrSvg }}
+            dangerouslySetInnerHTML={{ __html: setup.data.qrSvg }}
           />
 
-          <CopyText text={setupQuery.data.secret} />
+          <CopyText text={setup.data.secret} />
+
+          <Button variant="ghost" disabled={totpSubmitting} onClick={restartTotpSetup}>
+            重新生成二维码
+          </Button>
 
           <Field
             label="6 位验证码"

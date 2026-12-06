@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Device, SessionInfo } from '@contract';
 import { realApi, setApi } from '../api';
 import { ToastProvider } from '../ui';
+import { LogoutBoundary } from './LogoutBoundary';
 import { Rail } from './Rail';
 import { computeViewportMode } from './useViewportMode';
 
@@ -57,11 +58,13 @@ function renderRail() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <ToastProvider>
-        <MemoryRouter initialEntries={['/devices/dev-lab/overview']}>
-          <Rail />
-        </MemoryRouter>
-      </ToastProvider>
+      <LogoutBoundary onLoggedOut={() => {}}>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/devices/dev-lab/overview']}>
+            <Rail />
+          </MemoryRouter>
+        </ToastProvider>
+      </LogoutBoundary>
     </QueryClientProvider>,
   );
 }

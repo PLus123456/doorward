@@ -6,6 +6,7 @@ import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { createTransport, requestPath, serveStatic, setHeaders, transportContext } from '../hosting.mjs';
 
 const frontEnd = '<!doctype html><html><body><div id="root">front end</div></body></html>';
@@ -200,7 +201,30 @@ test('前端静态文件和页面回退保留严格 CSP，只发布公开构建�
   assert.match(page.headers['permissions-policy'], /camera=\(\)/);
   const warningFile = await request('/_amt-console/http-warning.js');
   assert.equal(warningFile.status, 200);
-  assert.match(warningFile.body, /MutationObserver/);
+  const fallback = { hidden: false, textContent: '原来的明文提示' };
+  let appBanner = null;
+  let updateWarning;
+  const app = {
+    textContent: fallback.textContent,
+    querySelector(selector) {
+      assert.equal(selector, '[data-amt-http-warning]');
+      return appBanner;
+    },
+  };
+  runInNewContext(warningFile.body, {
+    document: { getElementById: id => ({ root: app, 'amt-console-http-warning': fallback })[id] },
+    MutationObserver: class {
+      constructor(update) { updateWarning = update; }
+      observe(target) { assert.equal(target, app); }
+    },
+  });
+  assert.equal(fallback.hidden, false, '同样的文字不能替代应用告警的标记');
+  appBanner = { textContent: '更新后的明文提示' };
+  updateWarning();
+  assert.equal(fallback.hidden, true, '应用告警出现后应隐藏服务端提示');
+  appBanner = null;
+  updateWarning();
+  assert.equal(fallback.hidden, false, '应用告警卸载后应恢复服务端提示');
   assert.equal((await request('/_amt-console/http-warning.css')).status, 200);
   assert.equal((await request('/assets/main.js')).headers['content-type'], 'text/javascript; charset=utf-8');
   const head = await request('/assets/main.js', { method: 'HEAD' });

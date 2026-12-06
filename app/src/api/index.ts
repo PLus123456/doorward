@@ -113,7 +113,12 @@ export const realApi: Api = {
   },
 
   async logout() {
-    await apiFetch<void>('/api/auth/logout', { method: 'POST' });
+    await apiFetch<void>('/api/auth/logout', {
+      method: 'POST',
+      skipAuthRedirect: true,
+      skipReauth: true,
+      requireNoContent: true,
+    });
     setCsrfToken(null);
   },
 

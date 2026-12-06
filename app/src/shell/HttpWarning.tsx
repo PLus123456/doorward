@@ -10,7 +10,7 @@ export function HttpWarning() {
   }
 
   return (
-    <p className={styles.banner} role="status">
+    <p data-amt-http-warning="" className={styles.banner} role="status">
       当前为明文 HTTP，登录密码与远程画面未加密
     </p>
   );

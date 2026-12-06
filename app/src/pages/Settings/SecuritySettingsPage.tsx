@@ -29,7 +29,7 @@ interface SecurityFormState {
   lockoutMin: string;
   requireTotp: boolean;
   defaultDesktopQuality: DesktopQuality;
-  notifyWebhookUrl: string;
+  notifyWebhookEnabled?: boolean;
 }
 
 type SettingsFieldKey = keyof Settings;
@@ -52,7 +52,6 @@ function toFormState(s: Settings): SecurityFormState {
     lockoutMin: String(s.lockoutMin),
     requireTotp: s.requireTotp,
     defaultDesktopQuality: s.defaultDesktopQuality,
-    notifyWebhookUrl: s.notifyWebhookUrl,
   };
 }
 
@@ -78,6 +77,8 @@ export function SecuritySettingsPage() {
 
   const [draft, setDraft] = useState<SecurityFormState | null>(null);
   const form = draft ?? (settingsQuery.data ? toFormState(settingsQuery.data) : null);
+  const savedWebhookEnabled = Boolean(settingsQuery.data?.notifyWebhookUrl);
+  const webhookEnabled = form?.notifyWebhookEnabled ?? savedWebhookEnabled;
 
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<SettingsFieldKey, string>>>({});
   const [adjustedHints, setAdjustedHints] = useState<Partial<Record<SettingsFieldKey, string>>>({});
@@ -132,15 +133,15 @@ export function SecuritySettingsPage() {
       return;
     }
 
-    const submitted: Settings = {
+    const submitted: Partial<Settings> = {
       idleTimeoutMin: Number(form.idleTimeoutMin),
       maxSessionHours: Number(form.maxSessionHours),
       maxLoginFailures: Number(form.maxLoginFailures),
       lockoutMin: Number(form.lockoutMin),
       requireTotp: form.requireTotp,
       defaultDesktopQuality: form.defaultDesktopQuality,
-      notifyWebhookUrl: form.notifyWebhookUrl.trim(),
     };
+    if (webhookEnabled !== savedWebhookEnabled) submitted.notifyWebhookUrl = webhookEnabled ? 'configured' : '';
 
     setFieldErrors({});
     setAdjustedHints({});
@@ -172,8 +173,8 @@ export function SecuritySettingsPage() {
       if (saved.defaultDesktopQuality !== submitted.defaultDesktopQuality) {
         hints.defaultDesktopQuality = `保存后已调整为 ${qualityLabel(saved.defaultDesktopQuality)}`;
       }
-      if (saved.notifyWebhookUrl !== submitted.notifyWebhookUrl) {
-        hints.notifyWebhookUrl = `保存后已调整为 ${saved.notifyWebhookUrl || '空'}`;
+      if (Boolean(saved.notifyWebhookUrl) !== webhookEnabled) {
+        hints.notifyWebhookUrl = `保存后已调整为 ${saved.notifyWebhookUrl ? '开' : '关'}`;
       }
 
       setAdjustedHints(hints);
@@ -331,23 +332,26 @@ export function SecuritySettingsPage() {
         </Field>
 
         <div className={styles.webhookRow}>
-          <Field
-            className={styles.webhookField}
-            label="告警通知地址（Webhook）"
-            type="url"
-            mono
-            value={form.notifyWebhookUrl}
-            hint={adjustedHints.notifyWebhookUrl}
-            error={fieldErrors.notifyWebhookUrl}
-            onChange={(e) => {
-              updateDraft({ notifyWebhookUrl: e.target.value });
-              clearFieldFeedback('notifyWebhookUrl');
-            }}
-            disabled={submitting}
-          />
+          <div className={`${styles.switchBlock} ${styles.webhookField}`}>
+            <Switch
+              label="告警通知（Webhook）"
+              checked={webhookEnabled}
+              onChange={(checked) => {
+                updateDraft({ notifyWebhookEnabled: checked });
+                clearFieldFeedback('notifyWebhookUrl');
+              }}
+              disabled={submitting}
+            />
+            <span className={styles.fieldHint}>接收地址由服务器配置文件管理。</span>
+            {adjustedHints.notifyWebhookUrl ? (
+              <span className={styles.fieldHint}>{adjustedHints.notifyWebhookUrl}</span>
+            ) : null}
+            {fieldErrors.notifyWebhookUrl ? (
+              <span className={styles.fieldError}>{fieldErrors.notifyWebhookUrl}</span>
+            ) : null}
+          </div>
           <Button
             variant="secondary"
-            className={styles.webhookTestBtn}
             loading={testingWebhook}
             disabled={submitting}
             onClick={() => void handleTestWebhook()}

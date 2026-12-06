@@ -1,9 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import type { Role, SessionInfo } from '@contract';
 import { getApi } from '../api';
-import { cancelPendingReauth, isApiError, setCsrfToken } from '../api/client';
-import { cancelAllPowerPolls } from './usePowerAction';
+import { isApiError } from '../api/client';
 
 export const SESSION_QUERY_KEY = ['session'] as const;
 
@@ -52,31 +50,5 @@ export function useSession() {
     },
     retry: false,
     staleTime: 30_000,
-  });
-}
-
-/** 退出登录：即便退出接口失败也清理缓存并跳转到 /login */
-export function useLogout() {
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-
-  return useMutation({
-    mutationFn: async () => {
-      try {
-        await getApi().logout();
-      } catch {
-        // 退出接口失败时仍继续清缓存，避免卡死在当前会话
-      }
-    },
-    onSettled: () => {
-      cancelPendingReauth();
-      cancelAllPowerPolls();
-      setCsrfToken(null);
-      queryClient.removeQueries({
-        predicate: (q) => q.queryKey[0] !== SESSION_QUERY_KEY[0],
-      });
-      queryClient.setQueryData(SESSION_QUERY_KEY, null);
-      void navigate('/login', { replace: true });
-    },
   });
 }

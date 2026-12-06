@@ -114,6 +114,7 @@ export interface ApiFetchOptions {
   skipCsrf?: boolean;
   skipAuthRedirect?: boolean;
   skipReauth?: boolean;
+  requireNoContent?: boolean;
 }
 
 /** 统一封装的 JSON 请求方法，自动附带凭据、CSRF 请求头并处理非 2xx 错误 */
@@ -198,6 +199,13 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
 
   if (res.status === 204) {
     return undefined as T;
+  }
+
+  if (options.requireNoContent) {
+    throw new ApiClientError(res.status, {
+      error: 'unexpected_response',
+      message: '服务器返回了意外的响应',
+    });
   }
 
   return (await res.json()) as T;

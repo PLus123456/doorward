@@ -5,7 +5,8 @@ import { deviceStatus, roleLabel } from '../lib/words';
 import { Button, Icon, Skeleton } from '../ui';
 import { DeviceFormDialog } from './DeviceFormDialog';
 import { sortDevicesByName, useDevices } from './devices';
-import { useLogout, useSession } from './session';
+import { useLogout } from './LogoutBoundary';
+import { useSession } from './session';
 import { useViewportMode } from './useViewportMode';
 import styles from './Rail.module.css';
 
@@ -380,8 +381,7 @@ export function Rail() {
                 ? `退出登录（${session.user.displayName} · ${roleLabel(session.user.role)}）`
                 : '退出登录'
             }
-            disabled={logout.isPending}
-            onClick={() => logout.mutate()}
+            onClick={logout}
           >
             <Icon name="logout" />
           </button>
@@ -397,8 +397,7 @@ export function Rail() {
               className={styles.logoutBtn}
               aria-label="退出登录"
               title="退出登录"
-              disabled={logout.isPending}
-              onClick={() => logout.mutate()}
+              onClick={logout}
             >
               <Icon name="logout" />
             </button>

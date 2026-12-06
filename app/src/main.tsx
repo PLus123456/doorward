@@ -8,6 +8,7 @@ import { setApi } from './api';
 import { cancelPendingReauth, setAuthHandlers } from './api/client';
 import { setLegacyPlaceholder, setSdk } from './sdk';
 import { ActivityTracker } from './shell/ActivityTracker';
+import { LogoutBoundary } from './shell/LogoutBoundary';
 import { ReauthDialog } from './shell/ReauthDialog';
 import { SESSION_QUERY_KEY } from './shell/session';
 import { cancelAllPowerPolls } from './shell/usePowerAction';
@@ -79,12 +80,14 @@ async function bootstrap() {
   createRoot(rootEl).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
-        <ToastProvider>
-          <ActivityTracker>
-            <RouterProvider router={router} />
-            <ReauthDialog />
-          </ActivityTracker>
-        </ToastProvider>
+        <LogoutBoundary onLoggedOut={() => router.navigate('/login', { replace: true })}>
+          <ToastProvider>
+            <ActivityTracker>
+              <RouterProvider router={router} />
+              <ReauthDialog />
+            </ActivityTracker>
+          </ToastProvider>
+        </LogoutBoundary>
       </QueryClientProvider>
     </StrictMode>,
   );

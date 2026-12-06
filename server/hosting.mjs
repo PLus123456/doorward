@@ -59,9 +59,10 @@ const warningScript = `
   const fallback = document.getElementById('amt-console-http-warning');
   const app = document.getElementById('root');
   if (!fallback || !app) return;
-  const text = fallback.textContent.trim();
-  const update = () => { fallback.hidden = app.textContent.includes(text); };
-  new MutationObserver(update).observe(app, { childList: true, characterData: true, subtree: true });
+  const update = () => { fallback.hidden = app.querySelector('[data-amt-http-warning]') !== null; };
+  new MutationObserver(update).observe(app, {
+    childList: true, attributes: true, attributeFilter: ['data-amt-http-warning'], subtree: true
+  });
   update();
 })();
 `;
