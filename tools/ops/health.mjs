@@ -74,7 +74,7 @@ if (entrypoint && existsSync(entrypoint) && pathToFileURL(realpathSync(entrypoin
   try {
     if (!(await waitForHealth(loadConfig()))) throw new Error();
   } catch {
-    console.error('AMT 跳板机未在限时内通过启动检查。');
+    console.error('Doorward（amt-console 服务）未在限时内通过启动检查。');
     process.exitCode = 1;
   }
 }

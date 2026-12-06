@@ -68,7 +68,7 @@ find "$stage" -type d -exec chmod 0755 {} +
 find "$stage" -type f -exec chmod a+r,go-w {} +
 
 archive=$work/release.tar.gz
-COPYFILE_DISABLE=1 tar -czf "$archive" -C "$stage" .
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$archive" -C "$stage" .
 if [[ "$mode" == local ]]; then
     bash "$stage/tools/ops/install-release.sh" --local "$archive" "$destination"
 else

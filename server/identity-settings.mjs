@@ -107,7 +107,7 @@ async function testWebhook(target) {
     const response = await fetch(target, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(4000),
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'test', message: 'AMT 跳板机测试通知' }),
+      body: JSON.stringify({ type: 'test', message: 'Doorward 测试通知' }),
     });
     await response.body?.cancel();
     if (response.ok) return { ok: true, message: '测试通知已发送。' };

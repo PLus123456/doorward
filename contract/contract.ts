@@ -1,10 +1,10 @@
 /**
- * amt-console 接口契约（类型部分）· v1
+ * Doorward 接口契约（类型部分）· v1
  *
  * 这个文件是前后端共用的唯一类型来源：
  *   - 后端实现这里描述的 REST 接口和浏览器 SDK；
  *   - 前端只按这里的类型写界面，开发期用 mock 实现同一套类型。
- * 接口的路径、权限、错误码写在 docs/CONTRACT.md。
+ * 接口的路径、权限、错误码写在 docs/api.md。
  *
  * 改接口时同时更新本文件和接口文档。
  * 只放类型，不放运行时代码。
@@ -17,7 +17,7 @@ export type ISODate = string;
 
 export type Role = 'admin' | 'operator' | 'viewer';
 
-/** 所有非 2xx 响应的 body。error 是稳定的英文代号（见 docs/CONTRACT.md 错误码表），message 是给人看的中文。 */
+/** 所有非 2xx 响应的 body。error 是稳定的英文代号（见 docs/api.md 错误码表），message 是给人看的中文。 */
 export interface ApiError {
   error: string;
   message: string;

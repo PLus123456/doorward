@@ -119,7 +119,7 @@ export async function launch(config, install = () => ({})) {
   try {
     try { audit = openAudit(config,store); } catch (error) { throw new StartupError('audit_open',error); }
     try { migrateWebhookSettings(store, config); } catch (error) { throw new StartupError('data_open',error); }
-    runtime = {config,store,audit,active:createActiveRegistry(),version:'1.0.0',startedAt:new Date().toISOString()};
+    runtime = {config,store,audit,active:createActiveRegistry(),version:'0.1.0',startedAt:new Date().toISOString()};
     runtime.identity = createIdentity(runtime);
     function context(req, res) {
       const path = requestPath(req);

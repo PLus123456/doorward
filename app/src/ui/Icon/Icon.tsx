@@ -11,6 +11,7 @@ export type IconName =
   | 'chevron-left'
   | 'user'
   | 'lock'
+  | 'gate'
   | 'list'
   | 'sliders'
   | 'keyboard'
@@ -69,6 +70,12 @@ const ICONS: Record<IconName, ReactNode> = {
     <>
       <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
       <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" />
+    </>
+  ),
+  gate: (
+    <>
+      <path d="M3.5 14V7a4.5 4.5 0 0 1 9 0v7z" />
+      <path d="M5.9 8.3l1.7 1.4-1.7 1.4M8.7 11.6h1.9" />
     </>
   ),
   list: <path d="M5.5 4.5h7M5.5 8h7M5.5 11.5h7M3 4.5h.01M3 8h.01M3 11.5h.01" />,

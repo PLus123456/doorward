@@ -38,7 +38,7 @@ const contentTypes = new Map([
 ]);
 const noAppPage = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
   '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-  '<title>AMT 跳板机</title><main><h1>AMT 跳板机</h1>' +
+  '<title>Doorward</title><main><h1>Doorward</h1>' +
   '<p>服务已启动，工作台前端尚未构建。</p>';
 const httpWarning = '现在是明文 HTTP：登录密码和远程画面在局域网里没有加密。';
 const warningCssPath = '/_amt-console/http-warning.css';

@@ -114,9 +114,9 @@ export function SetupPage() {
           <header className={styles.topBar}>
             <div className={styles.brand}>
               <span className={styles.brandIcon}>
-                <Icon name="lock" />
+                <Icon name="gate" />
               </span>
-              <span className={styles.brandName}>AMT 跳板机</span>
+              <span className={styles.brandName}>Doorward</span>
             </div>
           </header>
           <div className={styles.card} aria-busy="true">
@@ -405,9 +405,9 @@ export function SetupPage() {
         <header className={styles.topBar}>
           <div className={styles.brand}>
             <span className={styles.brandIcon}>
-              <Icon name="lock" />
+              <Icon name="gate" />
             </span>
-            <span className={styles.brandName}>AMT 跳板机</span>
+            <span className={styles.brandName}>Doorward</span>
           </div>
 
           <div className={styles.topBarRight}>

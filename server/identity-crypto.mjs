@@ -5,7 +5,7 @@ import qrcode from 'qrcode-generator';
 const deriveKey = promisify(scrypt);
 const scryptOptions = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-const issuer = 'AMT Console';
+const issuer = 'Doorward';
 
 export const TOTP_STEP_MS = 30_000;
 

@@ -180,9 +180,9 @@ export function LoginPage() {
       <div className={styles.container}>
         <div className={styles.brand}>
           <span className={styles.brandIcon}>
-            <Icon name="lock" />
+            <Icon name="gate" />
           </span>
-          <span className={styles.brandName}>AMT 跳板机</span>
+          <span className={styles.brandName}>Doorward</span>
         </div>
 
         <ol aria-label="登录步骤" className={styles.steps}>

@@ -525,7 +525,7 @@ test('设置严格校验，通知只发固定内容、仅允许服务器预先�
   assert.equal(target === url, true);
   assert.equal(init.method, 'POST');
   assert.equal(init.redirect, 'error');
-  assert.deepEqual(JSON.parse(init.body), { type: 'test', message: 'AMT 跳板机测试通知' });
+  assert.deepEqual(JSON.parse(init.body), { type: 'test', message: 'Doorward 测试通知' });
   const audit = f.runtime.audit.query(new URLSearchParams(), null).items;
   assert.ok(audit.some(row => row.type === 'settings.update'));
   assert.equal(JSON.stringify(audit).includes(url), false);

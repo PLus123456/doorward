@@ -342,7 +342,7 @@ export function SecuritySettingsPage() {
               }}
               disabled={submitting}
             />
-            <span className={styles.fieldHint}>接收地址由服务器配置文件管理。</span>
+            <span className={styles.fieldHint}>接收地址由服务器配置文件管理。目前只会发测试通知，还没有事件会触发告警。</span>
             {adjustedHints.notifyWebhookUrl ? (
               <span className={styles.fieldHint}>{adjustedHints.notifyWebhookUrl}</span>
             ) : null}

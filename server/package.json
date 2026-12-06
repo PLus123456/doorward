@@ -1,8 +1,8 @@
 {
-  "name": "amt-console",
-  "version": "1.0.0",
+  "name": "doorward-server",
+  "version": "0.1.0",
   "private": true,
-  "description": "带身份验证和操作记录的 Intel AMT 管理控制台",
+  "description": "Doorward server: authenticated, audited web gateway for Intel AMT",
   "license": "Apache-2.0",
   "engines": { "node": ">=20.19.2" },
   "scripts": {

@@ -1,4 +1,7 @@
 {
+  "name": "doorward-sdk",
   "private": true,
+  "description": "Browser SDK for Doorward's remote desktop, terminal and media streams",
+  "license": "Apache-2.0",
   "type": "module"
 }

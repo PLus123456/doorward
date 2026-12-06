@@ -277,6 +277,10 @@ function createMockState() {
       const rec = devices.find((d) => d.device.id === noPowerOn);
       if (rec) rec.disablePowerOn = true;
     }
+    // ?mockHttps=1：模拟部署在 HTTPS 上（不显示明文提示条），用于截图
+    if (sp.get('mockHttps') === '1') {
+      systemInfo.https = true;
+    }
   }
 
   applyInitialUrlUser();

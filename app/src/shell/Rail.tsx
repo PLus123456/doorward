@@ -125,7 +125,7 @@ export function Rail() {
         ? '用户'
         : isSettingsActive
           ? '设置'
-          : 'AMT 跳板机';
+          : 'Doorward';
 
   const mobileStatusMeta = activeDevice ? deviceStatus(activeDevice) : null;
 
@@ -150,9 +150,9 @@ export function Rail() {
   const renderAsideContent = () => (
     <>
       <div className={styles.topRow}>
-        <div className={styles.brand} title="AMT 跳板机">
-          <Icon name="lock" className={styles.brandIcon} />
-          {!isSlim && <span className={styles.brandTitle}>AMT 跳板机</span>}
+        <div className={styles.brand} title="Doorward">
+          <Icon name="gate" className={styles.brandIcon} />
+          {!isSlim && <span className={styles.brandTitle}>Doorward</span>}
         </div>
 
         {mode === 'mobile' ? (
@@ -430,7 +430,7 @@ export function Rail() {
                   aria-hidden="true"
                 />
               ) : (
-                <Icon name="lock" className={styles.brandIcon} />
+                <Icon name="gate" className={styles.brandIcon} />
               )}
               <span className={styles.mobileTitle}>{mobileBarTitle}</span>
             </div>
