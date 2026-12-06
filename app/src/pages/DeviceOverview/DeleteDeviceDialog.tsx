@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import type { Device } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { clearLastDevice, getLastDevice } from '../../lib/lastDevice';
 import { DEVICES_QUERY_KEY, deviceDetailQueryKey } from '../../shell/devices';
 import { Button, Dialog, Field, useToast } from '../../ui';
@@ -53,17 +53,27 @@ export function DeleteDeviceDialog({ open, onClose, device }: DeleteDeviceDialog
     setSubmitting(true);
     try {
       await getApi().deleteDevice(device.id);
-      void queryClient.invalidateQueries({ queryKey: DEVICES_QUERY_KEY });
+      queryClient.setQueryData<Device[]>(DEVICES_QUERY_KEY, (prev) =>
+        prev ? prev.filter((item) => item.id !== device.id) : prev,
+      );
       if (getLastDevice() === device.id) {
         clearLastDevice();
       }
       queryClient.removeQueries({ queryKey: deviceDetailQueryKey(device.id) });
+      try {
+        await queryClient.refetchQueries({ queryKey: DEVICES_QUERY_KEY });
+      } catch {
+        /* 刷新失败仍保留已过滤缓存 */
+      }
       toast.show({ message: '已删除设备。', tone: 'success' });
       setSubmitting(false);
       onClose();
-      void navigate('/devices');
+      void navigate('/devices', { replace: true });
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) {
+        return;
+      }
       const message = isApiError(err)
         ? err.message
         : err instanceof Error && err.message

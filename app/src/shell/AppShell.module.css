@@ -13,6 +13,11 @@
   gap: var(--gap);
 }
 
+/* 远程桌面页按实际视口剩余高度排布，避免有明文提示条或刷新提示条时出现纵向滚动 */
+.mainDesktop {
+  height: 100vh;
+}
+
 @media (max-width: 832px) {
   .shell {
     flex-direction: column;
@@ -22,5 +27,9 @@
   .main {
     flex: 1 1 auto;
     width: 100%;
+  }
+
+  .mainDesktop {
+    height: auto;
   }
 }

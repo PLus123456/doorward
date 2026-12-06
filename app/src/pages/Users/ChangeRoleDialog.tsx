@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Role, User } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { Button, Dialog, useToast } from '../../ui';
 import { RoleRadioGroup } from './RoleRadioGroup';
 import styles from './ChangeRoleDialog.module.css';
@@ -53,6 +53,7 @@ export function ChangeRoleDialog({ open, onClose, user }: ChangeRoleDialogProps)
       onClose();
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) return;
       const message = isApiError(err)
         ? err.message
         : err instanceof Error && err.message

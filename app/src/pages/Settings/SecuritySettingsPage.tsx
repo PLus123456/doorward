@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DesktopQuality, Settings } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { qualityLabel } from '../../lib/words';
 import { SESSION_QUERY_KEY } from '../../shell/session';
 import {
@@ -76,16 +76,8 @@ export function SecuritySettingsPage() {
     queryFn: () => getApi().getSettings(),
   });
 
-  const [form, setForm] = useState<SecurityFormState>({
-    idleTimeoutMin: '',
-    maxSessionHours: '',
-    maxLoginFailures: '',
-    lockoutMin: '',
-    requireTotp: false,
-    defaultDesktopQuality: 'color64k',
-    notifyWebhookUrl: '',
-  });
-  const initializedRef = useRef(false);
+  const [draft, setDraft] = useState<SecurityFormState | null>(null);
+  const form = draft ?? (settingsQuery.data ? toFormState(settingsQuery.data) : null);
 
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<SettingsFieldKey, string>>>({});
   const [adjustedHints, setAdjustedHints] = useState<Partial<Record<SettingsFieldKey, string>>>({});
@@ -93,12 +85,12 @@ export function SecuritySettingsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
 
-  useEffect(() => {
-    if (!initializedRef.current && settingsQuery.data) {
-      setForm(toFormState(settingsQuery.data));
-      initializedRef.current = true;
-    }
-  }, [settingsQuery.data]);
+  function updateDraft(patch: Partial<SecurityFormState>) {
+    setDraft((prev) => {
+      const base = prev ?? (settingsQuery.data ? toFormState(settingsQuery.data) : null);
+      return base ? { ...base, ...patch } : prev;
+    });
+  }
 
   function clearFieldFeedback(key: SettingsFieldKey) {
     setFormError(null);
@@ -118,7 +110,7 @@ export function SecuritySettingsPage() {
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || !form) return;
 
     const nextFieldErrors: Partial<Record<SettingsFieldKey, string>> = {};
     const numericKeys: ReadonlyArray<
@@ -157,9 +149,8 @@ export function SecuritySettingsPage() {
 
     try {
       const saved = await getApi().updateSettings(submitted);
-      setForm(toFormState(saved));
-      initializedRef.current = true;
       queryClient.setQueryData(SETTINGS_QUERY_KEY, saved);
+      setDraft(null);
       void queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
 
       const hints: Partial<Record<SettingsFieldKey, string>> = {};
@@ -190,6 +181,7 @@ export function SecuritySettingsPage() {
       toast.show({ message: '已保存。', tone: 'success' });
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) return;
       if (isApiError(err) && err.error === 'validation' && err.fields) {
         const mapped: Partial<Record<SettingsFieldKey, string>> = {};
         let hasUnknown = false;
@@ -232,13 +224,17 @@ export function SecuritySettingsPage() {
       return <Skeleton lines={6} />;
     }
 
-    if (settingsQuery.error) {
+    if (settingsQuery.error && !settingsQuery.data) {
       return (
         <ErrorState
           message={resolveErrorMessage(settingsQuery.error, '安全设置读不到，请再试一次。')}
           onRetry={() => void settingsQuery.refetch()}
         />
       );
+    }
+
+    if (!form) {
+      return <Skeleton lines={6} />;
     }
 
     return (
@@ -251,7 +247,7 @@ export function SecuritySettingsPage() {
             hint={adjustedHints.idleTimeoutMin}
             error={fieldErrors.idleTimeoutMin}
             onChange={(e) => {
-              setForm((prev) => ({ ...prev, idleTimeoutMin: e.target.value }));
+              updateDraft({ idleTimeoutMin: e.target.value });
               clearFieldFeedback('idleTimeoutMin');
             }}
             disabled={submitting}
@@ -264,7 +260,7 @@ export function SecuritySettingsPage() {
             hint={adjustedHints.maxSessionHours}
             error={fieldErrors.maxSessionHours}
             onChange={(e) => {
-              setForm((prev) => ({ ...prev, maxSessionHours: e.target.value }));
+              updateDraft({ maxSessionHours: e.target.value });
               clearFieldFeedback('maxSessionHours');
             }}
             disabled={submitting}
@@ -277,7 +273,7 @@ export function SecuritySettingsPage() {
             hint={adjustedHints.maxLoginFailures}
             error={fieldErrors.maxLoginFailures}
             onChange={(e) => {
-              setForm((prev) => ({ ...prev, maxLoginFailures: e.target.value }));
+              updateDraft({ maxLoginFailures: e.target.value });
               clearFieldFeedback('maxLoginFailures');
             }}
             disabled={submitting}
@@ -290,7 +286,7 @@ export function SecuritySettingsPage() {
             hint={adjustedHints.lockoutMin}
             error={fieldErrors.lockoutMin}
             onChange={(e) => {
-              setForm((prev) => ({ ...prev, lockoutMin: e.target.value }));
+              updateDraft({ lockoutMin: e.target.value });
               clearFieldFeedback('lockoutMin');
             }}
             disabled={submitting}
@@ -302,7 +298,7 @@ export function SecuritySettingsPage() {
             label="强制两步验证"
             checked={form.requireTotp}
             onChange={(checked) => {
-              setForm((prev) => ({ ...prev, requireTotp: checked }));
+              updateDraft({ requireTotp: checked });
               clearFieldFeedback('requireTotp');
             }}
             disabled={submitting}
@@ -322,10 +318,7 @@ export function SecuritySettingsPage() {
           hint={adjustedHints.defaultDesktopQuality}
           error={fieldErrors.defaultDesktopQuality}
           onChange={(e) => {
-            setForm((prev) => ({
-              ...prev,
-              defaultDesktopQuality: e.target.value as DesktopQuality,
-            }));
+            updateDraft({ defaultDesktopQuality: e.target.value as DesktopQuality });
             clearFieldFeedback('defaultDesktopQuality');
           }}
           disabled={submitting}
@@ -347,7 +340,7 @@ export function SecuritySettingsPage() {
             hint={adjustedHints.notifyWebhookUrl}
             error={fieldErrors.notifyWebhookUrl}
             onChange={(e) => {
-              setForm((prev) => ({ ...prev, notifyWebhookUrl: e.target.value }));
+              updateDraft({ notifyWebhookUrl: e.target.value });
               clearFieldFeedback('notifyWebhookUrl');
             }}
             disabled={submitting}

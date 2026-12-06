@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { User } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { Button, Dialog, Field, useToast } from '../../ui';
 import styles from './DeleteUserDialog.module.css';
 
@@ -55,6 +55,7 @@ export function DeleteUserDialog({ open, onClose, user }: DeleteUserDialogProps)
       onClose();
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) return;
       const message = isApiError(err)
         ? err.message
         : err instanceof Error && err.message

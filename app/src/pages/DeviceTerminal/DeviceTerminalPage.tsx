@@ -159,6 +159,7 @@ function TerminalStage({ detail, onNoteChange }: TerminalStageProps) {
     onSelect: () => session?.sendKeys(item.combo),
   }));
 
+  const canPowerOn = detail.availablePowerActions.includes('on');
   const isPowerOffLike =
     detail.power.state === 'off' ||
     detail.power.state === 'sleep' ||
@@ -184,14 +185,16 @@ function TerminalStage({ detail, onNoteChange }: TerminalStageProps) {
                 {`这台机器现在是${powerStateLabel(detail.power.state)}，没有输出。`}
               </p>
               <div className={styles.stateActions}>
-                <Button
-                  variant="primary"
-                  onDark
-                  icon="power"
-                  onClick={() => setPowerDialogOpen(true)}
-                >
-                  开机
-                </Button>
+                {canPowerOn ? (
+                  <Button
+                    variant="primary"
+                    onDark
+                    icon="power"
+                    onClick={() => setPowerDialogOpen(true)}
+                  >
+                    开机
+                  </Button>
+                ) : null}
                 <Button
                   variant="secondary"
                   onDark

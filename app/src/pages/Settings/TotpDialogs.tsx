@@ -3,7 +3,7 @@ import type { ChangeEvent, FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TotpSetup } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { SESSION_QUERY_KEY, isUnauthenticatedError } from '../../shell/session';
 import {
   Button,
@@ -113,10 +113,8 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
   });
 
   function handleSafeClose() {
+    if (recoveryCodes !== null) return;
     if (totpSubmitting || finishing) return;
-    if (recoveryCodes !== null) {
-      void queryClient.invalidateQueries({ queryKey: SESSION_QUERY_KEY });
-    }
     onClose();
   }
 
@@ -208,6 +206,7 @@ export function EnableTotpDialog({ open, onClose }: TotpDialogProps) {
         title="恢复码"
         maxWidth={440}
         closeOnOverlayClick={false}
+        closeOnEscape={false}
         footer={
           <Button
             variant="primary"
@@ -375,6 +374,7 @@ export function DisableTotpDialog({ open, onClose }: TotpDialogProps) {
       onClose();
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) return;
       if (isApiError(err)) {
         setError(err.message);
       } else {

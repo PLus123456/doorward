@@ -13,7 +13,16 @@ import type {
   Settings,
   User,
 } from '@contract';
-import { ApiClientError, notifySetupRequired, notifyUnauthorized, setCsrfToken } from '../client';
+import {
+  ApiClientError,
+  createReauthCancelledError,
+  isApiError,
+  notifySetupRequired,
+  notifyUnauthorized,
+  requestReauth,
+  setCsrfToken,
+} from '../client';
+import { setMockDesktopSize } from '../../sdk/mock';
 import type { Api, AuditQuery } from '../index';
 import {
   MOCK_QR_SVG,
@@ -38,6 +47,14 @@ declare global {
   interface Window {
     __amtMock?: {
       setIgnorePowerChange: (deviceId: string, ignore: boolean) => void;
+      setFailGetDevice: (fail: boolean) => void;
+      setAllowPowerOn: (deviceId: string, allow: boolean) => void;
+      setRequireReauthOnce: (enabled: boolean) => void;
+      setFailListUsers: (fail: boolean) => void;
+      setFailListDevices: (fail: boolean) => void;
+      getTouchSessionCount: () => number;
+      resetTouchSessionCount: () => void;
+      setDesktopSize: (width: number, height: number) => void;
       reset: () => void;
       loginAs: (username: string) => void;
     };
@@ -108,9 +125,10 @@ function computeAvailablePowerActions(
     ];
   }
   if (state === 'off' || state === 'sleep' || state === 'hibernate') {
-    return ['on', 'on-bios'];
+    return dev.disablePowerOn ? ['on-bios'] : ['on', 'on-bios'];
   }
-  return ['on', 'reset', 'off-soft', 'off-hard', 'cycle'];
+  const unknownActions: PowerAction[] = ['on', 'reset', 'off-soft', 'off-hard', 'cycle'];
+  return dev.disablePowerOn ? unknownActions.filter((a) => a !== 'on') : unknownActions;
 }
 
 function paginate<T>(items: T[], page = 1, pageSize = 15): Page<T> {
@@ -152,7 +170,19 @@ function createMockState() {
   let nextDeviceSeq = 100;
   let nextUserSeq = 100;
   let nextAuditSeq = 100;
+  let failGetDevice = false;
+  let failGetDeviceOnceArmed = false;
+  let failGetDeviceOnceServedInitial = false;
+  let failListUsers = false;
+  let failListDevices = false;
+  let requireReauthOnce = false;
+  let touchSessionCount = 0;
   const powerTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+
+  function getUrlParam(name: string): string | null {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get(name);
+  }
 
   function clearPowerTimers(deviceId: string): void {
     const list = powerTimers.get(deviceId);
@@ -228,12 +258,25 @@ function createMockState() {
 
   function applyInitialUrlUser(): void {
     if (typeof window === 'undefined') return;
-    const preset = new URLSearchParams(window.location.search).get('mockUser');
-    if (!preset) return;
-    const u = ensureUserForLogin(preset);
-    u.lastLoginAt = nowIso();
-    currentUser = u;
-    setCsrfToken('mock-csrf-token');
+    const sp = new URLSearchParams(window.location.search);
+    const preset = sp.get('mockUser');
+    if (preset) {
+      const u = ensureUserForLogin(preset);
+      u.lastLoginAt = nowIso();
+      currentUser = u;
+      setCsrfToken('mock-csrf-token');
+    }
+    if (sp.get('mockReauth') === '1') {
+      requireReauthOnce = true;
+    }
+    if (sp.get('mockFailGetDevice') === 'once') {
+      failGetDeviceOnceArmed = true;
+    }
+    const noPowerOn = sp.get('mockNoPowerOn');
+    if (noPowerOn) {
+      const rec = devices.find((d) => d.device.id === noPowerOn);
+      if (rec) rec.disablePowerOn = true;
+    }
   }
 
   applyInitialUrlUser();
@@ -283,18 +326,26 @@ function createMockState() {
     return u;
   }
 
-  function toDevice(rec: MockDeviceRecord): Device {
+  function toDevice(rec: MockDeviceRecord, viewer?: MockUserRecord): Device {
     return {
       ...rec.device,
       power: { ...rec.device.power },
-      activeSessions: activeSessions.filter((s) => s.deviceId === rec.device.id),
+      activeSessions: activeSessions
+        .filter((s) => s.deviceId === rec.device.id)
+        .map((s) => ({
+          ...s,
+          ip:
+            !viewer || viewer.role === 'admin' || s.user === viewer.username
+              ? s.ip
+              : '',
+        })),
     };
   }
 
-  function toDeviceDetail(rec: MockDeviceRecord, role: Role): DeviceDetail {
+  function toDeviceDetail(rec: MockDeviceRecord, viewer: MockUserRecord): DeviceDetail {
     return {
-      ...toDevice(rec),
-      availablePowerActions: computeAvailablePowerActions(rec, role),
+      ...toDevice(rec, viewer),
+      availablePowerActions: computeAvailablePowerActions(rec, viewer.role),
       overview: rec.overview
         ? {
             ...rec.overview,
@@ -304,6 +355,28 @@ function createMockState() {
         : null,
       overviewError: rec.overviewError,
     };
+  }
+
+  async function withMockReauth<T>(fn: () => Promise<T> | T): Promise<T> {
+    if (requireReauthOnce) {
+      const verified = await requestReauth();
+      if (!verified) {
+        throw createReauthCancelledError();
+      }
+      requireReauthOnce = false;
+    }
+    try {
+      return await fn();
+    } catch (err) {
+      if (isApiError(err) && err.status === 403 && err.error === 'reauth_required') {
+        const verified = await requestReauth();
+        if (verified) {
+          return await fn();
+        }
+        throw createReauthCancelledError();
+      }
+      throw err;
+    }
   }
 
   function resetAll(): void {
@@ -318,6 +391,14 @@ function createMockState() {
     pendingUser = null;
     failCount = 0;
     lockedUntil = 0;
+    failGetDevice = false;
+    failGetDeviceOnceArmed = false;
+    failGetDeviceOnceServedInitial = false;
+    failListUsers = false;
+    failListDevices = false;
+    requireReauthOnce = false;
+    touchSessionCount = 0;
+    setMockDesktopSize(1280, 720);
     setCsrfToken(null);
   }
 
@@ -326,6 +407,31 @@ function createMockState() {
       setIgnorePowerChange(deviceId: string, ignore: boolean) {
         const rec = devices.find((d) => d.device.id === deviceId);
         if (rec) rec.ignorePowerChange = ignore;
+      },
+      setFailGetDevice(fail: boolean) {
+        failGetDevice = fail;
+      },
+      setAllowPowerOn(deviceId: string, allow: boolean) {
+        const rec = devices.find((d) => d.device.id === deviceId);
+        if (rec) rec.disablePowerOn = !allow;
+      },
+      setRequireReauthOnce(enabled: boolean) {
+        requireReauthOnce = enabled;
+      },
+      setFailListUsers(fail: boolean) {
+        failListUsers = fail;
+      },
+      setFailListDevices(fail: boolean) {
+        failListDevices = fail;
+      },
+      getTouchSessionCount() {
+        return touchSessionCount;
+      },
+      resetTouchSessionCount() {
+        touchSessionCount = 0;
+      },
+      setDesktopSize(width: number, height: number) {
+        setMockDesktopSize(width, height);
       },
       reset: resetAll,
       loginAs(username: string) {
@@ -347,6 +453,14 @@ function createMockState() {
         throw new ApiClientError(429, {
           error: 'locked',
           message: '输错太多次，请稍后再试。',
+          retryAfterSec: 15,
+        });
+      }
+
+      if (username === 'ratelimit') {
+        throw new ApiClientError(429, {
+          error: 'rate_limited',
+          message: '请求太频繁，请稍后再试。',
           retryAfterSec: 15,
         });
       }
@@ -491,6 +605,74 @@ function createMockState() {
       };
     },
 
+    async touchSession(): Promise<void> {
+      requireAuth();
+      touchSessionCount += 1;
+    },
+
+    async reauth(input): Promise<void> {
+      const u = requireAuth();
+      const now = Date.now();
+      if (lockedUntil > now) {
+        const remain = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
+        throw new ApiClientError(429, {
+          error: 'locked',
+          message: '输错太多次，请稍后再试。',
+          retryAfterSec: remain,
+        });
+      }
+
+      if (input.password !== u.password) {
+        failCount += 1;
+        if (failCount >= settings.maxLoginFailures) {
+          lockedUntil = now + 15 * 1000;
+          failCount = 0;
+          throw new ApiClientError(429, {
+            error: 'locked',
+            message: '输错太多次，请稍后再试。',
+            retryAfterSec: 15,
+          });
+        }
+        throw new ApiClientError(401, {
+          error: 'bad_credentials',
+          message: '用户名或密码不对。',
+        });
+      }
+
+      if (u.totpEnabled) {
+        if ('code' in input) {
+          const code = input.code.trim();
+          if (code === '000000' || !/^\d{6}$/.test(code)) {
+            failCount += 1;
+            if (failCount >= settings.maxLoginFailures) {
+              lockedUntil = now + 15 * 1000;
+              failCount = 0;
+              throw new ApiClientError(429, {
+                error: 'locked',
+                message: '输错太多次，请稍后再试。',
+                retryAfterSec: 15,
+              });
+            }
+            throw new ApiClientError(401, {
+              error: 'bad_code',
+              message: '验证码不对。',
+            });
+          }
+        } else {
+          const rc = input.recoveryCode.trim().toUpperCase();
+          if (!rc || rc === 'BAD') {
+            throw new ApiClientError(401, {
+              error: 'bad_code',
+              message: '验证码不对。',
+            });
+          }
+        }
+      }
+
+      failCount = 0;
+      requireReauthOnce = false;
+    },
+
     async changePassword(input) {
       const u = requireAuth();
       if (input.current !== u.password) {
@@ -558,32 +740,34 @@ function createMockState() {
     },
 
     async disableTotp(input) {
-      const u = requireAuth();
-      if (settings.requireTotp) {
-        throw new ApiClientError(409, {
-          error: 'totp_required',
-          message: '系统要求所有用户开启两步验证，无法关闭。',
+      return withMockReauth(() => {
+        const u = requireAuth();
+        if (settings.requireTotp) {
+          throw new ApiClientError(409, {
+            error: 'totp_required',
+            message: '系统要求所有用户开启两步验证，无法关闭。',
+          });
+        }
+        if (input.password !== u.password) {
+          throw new ApiClientError(401, {
+            error: 'bad_credentials',
+            message: '密码不对。',
+          });
+        }
+        if (input.code.trim() === '000000' || !/^\d{6}$/.test(input.code.trim())) {
+          throw new ApiClientError(401, {
+            error: 'bad_code',
+            message: '验证码不对。',
+          });
+        }
+        u.totpEnabled = false;
+        addAudit({
+          user: u.username,
+          type: 'account.totp',
+          summary: `${u.username} 关闭了两步验证`,
+          ok: true,
+          details: { action: 'disable' },
         });
-      }
-      if (input.password !== u.password) {
-        throw new ApiClientError(401, {
-          error: 'bad_credentials',
-          message: '密码不对。',
-        });
-      }
-      if (input.code.trim() === '000000' || !/^\d{6}$/.test(input.code.trim())) {
-        throw new ApiClientError(401, {
-          error: 'bad_code',
-          message: '验证码不对。',
-        });
-      }
-      u.totpEnabled = false;
-      addAudit({
-        user: u.username,
-        type: 'account.totp',
-        summary: `${u.username} 关闭了两步验证`,
-        ok: true,
-        details: { action: 'disable' },
       });
     },
 
@@ -605,12 +789,35 @@ function createMockState() {
     },
 
     async listDevices() {
-      requireReady();
-      return devices.map(toDevice);
+      const u = requireReady();
+      if (failListDevices || getUrlParam('mockFailFilters') === '1') {
+        throw new ApiClientError(502, {
+          error: 'internal',
+          message: '设备清单读不到。',
+        });
+      }
+      return devices.map((rec) => toDevice(rec, u));
     },
 
     async getDevice(id, opts) {
       const u = requireReady();
+      if (failGetDevice) {
+        throw new ApiClientError(502, {
+          error: 'internal',
+          message: '设备信息读不到，请稍后再试。',
+        });
+      }
+      if (failGetDeviceOnceArmed) {
+        if (!failGetDeviceOnceServedInitial) {
+          failGetDeviceOnceServedInitial = true;
+        } else {
+          failGetDeviceOnceArmed = false;
+          throw new ApiClientError(502, {
+            error: 'internal',
+            message: '设备信息读不到，请稍后再试。',
+          });
+        }
+      }
       const rec = devices.find((d) => d.device.id === id);
       if (!rec) {
         throw new ApiClientError(404, {
@@ -633,189 +840,195 @@ function createMockState() {
           rec.overviewError = null;
         }
       }
-      return toDeviceDetail(rec, u.role);
+      return toDeviceDetail(rec, u);
     },
 
     async createDevice(input: DeviceInput) {
-      const u = requireAdmin();
-      const fields: Record<string, string> = {};
-      if (!input.name?.trim()) fields.name = '请输入设备名称。';
-      if (!input.host?.trim()) fields.host = '请输入 AMT 地址。';
-      if (!input.amtUser?.trim()) fields.amtUser = '请输入 AMT 用户名。';
-      if (!input.amtPassword?.trim()) fields.amtPassword = '请输入 AMT 密码。';
-      const port = input.port ?? (input.tls ? 16993 : 16992);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        fields.port = '端口需要在 1 到 65535 之间。';
-      }
-      if (Object.keys(fields).length > 0) {
-        throw new ApiClientError(422, {
-          error: 'validation',
-          message: '表单里有字段没填好。',
-          fields,
-        });
-      }
+      return withMockReauth(() => {
+        const u = requireAdmin();
+        const fields: Record<string, string> = {};
+        if (!input.name?.trim()) fields.name = '请输入设备名称。';
+        if (!input.host?.trim()) fields.host = '请输入 AMT 地址。';
+        if (!input.amtUser?.trim()) fields.amtUser = '请输入 AMT 用户名。';
+        if (!input.amtPassword?.trim()) fields.amtPassword = '请输入 AMT 密码。';
+        const port = input.port ?? (input.tls ? 16993 : 16992);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          fields.port = '端口需要在 1 到 65535 之间。';
+        }
+        if (Object.keys(fields).length > 0) {
+          throw new ApiClientError(422, {
+            error: 'validation',
+            message: '表单里有字段没填好。',
+            fields,
+          });
+        }
 
-      const host = input.host.trim();
-      if (!host.startsWith('198.51.100.')) {
-        throw new ApiClientError(422, {
-          error: 'host_not_allowed',
-          message: '地址不在允许的范围（198.51.100.0/24）里。',
-        });
-      }
+        const host = input.host.trim();
+        if (!host.startsWith('198.51.100.')) {
+          throw new ApiClientError(422, {
+            error: 'host_not_allowed',
+            message: '地址不在允许的范围（198.51.100.0/24）里。',
+          });
+        }
 
-      const name = input.name.trim();
-      if (devices.some((d) => d.device.name === name || d.device.host === host)) {
-        throw new ApiClientError(409, {
-          error: 'duplicate',
-          message: '设备名称或地址已存在。',
-        });
-      }
+        const name = input.name.trim();
+        if (devices.some((d) => d.device.name === name || d.device.host === host)) {
+          throw new ApiClientError(409, {
+            error: 'duplicate',
+            message: '设备名称或地址已存在。',
+          });
+        }
 
-      nextDeviceSeq += 1;
-      const id = `dev-${nextDeviceSeq}`;
-      const createdAt = nowIso();
-      const rec: MockDeviceRecord = {
-        device: {
-          id,
-          name,
-          note: (input.note ?? '').trim(),
-          host,
-          port,
-          tls: Boolean(input.tls),
-          amtUser: input.amtUser.trim(),
-          hasPassword: true,
-          reachable: true,
-          power: { state: 'on', checkedAt: createdAt },
-          amtVersion: '15.0.35',
-          lastConnectedAt: null,
-          createdAt,
-        },
-        overview: {
-          hostname: name.replace(/\s+/g, '-').toLowerCase(),
-          model: 'Intel AMT Device',
-          controlMode: 'admin',
-          consent: 'none',
-          features: { desktop: true, terminal: true, media: true },
-          network: [
-            {
-              kind: 'wired',
-              mac: 'aa:bb:cc:dd:ee:01',
-              ip: host,
-              dhcp: false,
-              linkUp: true,
-            },
-          ],
-          amtTime: createdAt,
-        },
-        overviewError: null,
-      };
-      devices.push(rec);
-      addAudit({
-        user: u.username,
-        type: 'device.create',
-        deviceId: id,
-        deviceName: name,
-        summary: `添加了设备 ${name}（${host}）`,
-        ok: true,
-        details: { host, port, tls: Boolean(input.tls) },
+        nextDeviceSeq += 1;
+        const id = `dev-${nextDeviceSeq}`;
+        const createdAt = nowIso();
+        const rec: MockDeviceRecord = {
+          device: {
+            id,
+            name,
+            note: (input.note ?? '').trim(),
+            host,
+            port,
+            tls: Boolean(input.tls),
+            amtUser: input.amtUser.trim(),
+            hasPassword: true,
+            reachable: true,
+            power: { state: 'on', checkedAt: createdAt },
+            amtVersion: '15.0.35',
+            lastConnectedAt: null,
+            createdAt,
+          },
+          overview: {
+            hostname: name.replace(/\s+/g, '-').toLowerCase(),
+            model: 'Intel AMT Device',
+            controlMode: 'admin',
+            consent: 'none',
+            features: { desktop: true, terminal: true, media: true },
+            network: [
+              {
+                kind: 'wired',
+                mac: 'aa:bb:cc:dd:ee:01',
+                ip: host,
+                dhcp: false,
+                linkUp: true,
+              },
+            ],
+            amtTime: createdAt,
+          },
+          overviewError: null,
+        };
+        devices.push(rec);
+        addAudit({
+          user: u.username,
+          type: 'device.create',
+          deviceId: id,
+          deviceName: name,
+          summary: `添加了设备 ${name}（${host}）`,
+          ok: true,
+          details: { host, port, tls: Boolean(input.tls) },
+        });
+        return toDevice(rec, u);
       });
-      return toDevice(rec);
     },
 
     async updateDevice(id, input) {
-      const u = requireAdmin();
-      const rec = devices.find((d) => d.device.id === id);
-      if (!rec) {
-        throw new ApiClientError(404, {
-          error: 'not_found',
-          message: '没有这台设备。',
+      return withMockReauth(() => {
+        const u = requireAdmin();
+        const rec = devices.find((d) => d.device.id === id);
+        if (!rec) {
+          throw new ApiClientError(404, {
+            error: 'not_found',
+            message: '没有这台设备。',
+          });
+        }
+
+        const fields: Record<string, string> = {};
+        if (input.name !== undefined && !input.name.trim()) fields.name = '请输入设备名称。';
+        if (input.host !== undefined && !input.host.trim()) fields.host = '请输入 AMT 地址。';
+        if (input.amtUser !== undefined && !input.amtUser.trim()) fields.amtUser = '请输入 AMT 用户名。';
+        if (
+          input.port !== undefined &&
+          (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)
+        ) {
+          fields.port = '端口需要在 1 到 65535 之间。';
+        }
+        if (Object.keys(fields).length > 0) {
+          throw new ApiClientError(422, {
+            error: 'validation',
+            message: '表单里有字段没填好。',
+            fields,
+          });
+        }
+
+        const nextHost = input.host !== undefined ? input.host.trim() : rec.device.host;
+        if (!nextHost.startsWith('198.51.100.')) {
+          throw new ApiClientError(422, {
+            error: 'host_not_allowed',
+            message: '地址不在允许的范围（198.51.100.0/24）里。',
+          });
+        }
+
+        const nextName = input.name !== undefined ? input.name.trim() : rec.device.name;
+        if (
+          devices.some(
+            (d) =>
+              d.device.id !== id && (d.device.name === nextName || d.device.host === nextHost),
+          )
+        ) {
+          throw new ApiClientError(409, {
+            error: 'duplicate',
+            message: '设备名称或地址已存在。',
+          });
+        }
+
+        rec.device.name = nextName;
+        if (input.note !== undefined) rec.device.note = input.note.trim();
+        rec.device.host = nextHost;
+        if (input.port !== undefined) rec.device.port = input.port;
+        if (input.tls !== undefined) rec.device.tls = input.tls;
+        if (input.amtUser !== undefined) rec.device.amtUser = input.amtUser.trim();
+        if (input.amtPassword) rec.device.hasPassword = true;
+
+        addAudit({
+          user: u.username,
+          type: 'device.update',
+          deviceId: rec.device.id,
+          deviceName: rec.device.name,
+          summary: `修改了 ${rec.device.name} 的连接配置`,
+          ok: true,
+          details: { host: rec.device.host, port: rec.device.port, tls: rec.device.tls },
         });
-      }
-
-      const fields: Record<string, string> = {};
-      if (input.name !== undefined && !input.name.trim()) fields.name = '请输入设备名称。';
-      if (input.host !== undefined && !input.host.trim()) fields.host = '请输入 AMT 地址。';
-      if (input.amtUser !== undefined && !input.amtUser.trim()) fields.amtUser = '请输入 AMT 用户名。';
-      if (
-        input.port !== undefined &&
-        (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)
-      ) {
-        fields.port = '端口需要在 1 到 65535 之间。';
-      }
-      if (Object.keys(fields).length > 0) {
-        throw new ApiClientError(422, {
-          error: 'validation',
-          message: '表单里有字段没填好。',
-          fields,
-        });
-      }
-
-      const nextHost = input.host !== undefined ? input.host.trim() : rec.device.host;
-      if (!nextHost.startsWith('198.51.100.')) {
-        throw new ApiClientError(422, {
-          error: 'host_not_allowed',
-          message: '地址不在允许的范围（198.51.100.0/24）里。',
-        });
-      }
-
-      const nextName = input.name !== undefined ? input.name.trim() : rec.device.name;
-      if (
-        devices.some(
-          (d) =>
-            d.device.id !== id && (d.device.name === nextName || d.device.host === nextHost),
-        )
-      ) {
-        throw new ApiClientError(409, {
-          error: 'duplicate',
-          message: '设备名称或地址已存在。',
-        });
-      }
-
-      rec.device.name = nextName;
-      if (input.note !== undefined) rec.device.note = input.note.trim();
-      rec.device.host = nextHost;
-      if (input.port !== undefined) rec.device.port = input.port;
-      if (input.tls !== undefined) rec.device.tls = input.tls;
-      if (input.amtUser !== undefined) rec.device.amtUser = input.amtUser.trim();
-      if (input.amtPassword) rec.device.hasPassword = true;
-
-      addAudit({
-        user: u.username,
-        type: 'device.update',
-        deviceId: rec.device.id,
-        deviceName: rec.device.name,
-        summary: `修改了 ${rec.device.name} 的连接配置`,
-        ok: true,
-        details: { host: rec.device.host, port: rec.device.port, tls: rec.device.tls },
+        return toDevice(rec, u);
       });
-      return toDevice(rec);
     },
 
     async deleteDevice(id) {
-      const u = requireAdmin();
-      const idx = devices.findIndex((d) => d.device.id === id);
-      if (idx === -1) {
-        throw new ApiClientError(404, {
-          error: 'not_found',
-          message: '没有这台设备。',
+      return withMockReauth(() => {
+        const u = requireAdmin();
+        const idx = devices.findIndex((d) => d.device.id === id);
+        if (idx === -1) {
+          throw new ApiClientError(404, {
+            error: 'not_found',
+            message: '没有这台设备。',
+          });
+        }
+        if (activeSessions.some((s) => s.deviceId === id)) {
+          throw new ApiClientError(409, {
+            error: 'busy',
+            message: '这台设备还有正在进行的连接，不能删除。',
+          });
+        }
+        const [removed] = devices.splice(idx, 1);
+        clearPowerTimers(id);
+        addAudit({
+          user: u.username,
+          type: 'device.delete',
+          deviceId: null,
+          deviceName: removed.device.name,
+          summary: `删除了设备 ${removed.device.name}（${removed.device.host}）`,
+          ok: true,
+          details: { host: removed.device.host },
         });
-      }
-      if (activeSessions.some((s) => s.deviceId === id)) {
-        throw new ApiClientError(409, {
-          error: 'busy',
-          message: '这台设备还有正在进行的连接，不能删除。',
-        });
-      }
-      const [removed] = devices.splice(idx, 1);
-      clearPowerTimers(id);
-      addAudit({
-        user: u.username,
-        type: 'device.delete',
-        deviceId: null,
-        deviceName: removed.device.name,
-        summary: `删除了设备 ${removed.device.name}（${removed.device.host}）`,
-        ok: true,
-        details: { host: removed.device.host },
       });
     },
 
@@ -1064,179 +1277,195 @@ function createMockState() {
 
     async listUsers() {
       requireAdmin();
+      if (failListUsers || getUrlParam('mockFailFilters') === '1') {
+        throw new ApiClientError(502, {
+          error: 'internal',
+          message: '用户清单读不到。',
+        });
+      }
       return users.map(toUser);
     },
 
     async createUser(input) {
-      const u = requireAdmin();
-      const username = input.username.trim();
-      const displayName = input.displayName.trim();
-      const fields: Record<string, string> = {};
-      if (!/^[a-z0-9]{3,32}$/.test(username)) {
-        fields.username = '用户名需要 3 到 32 位小写字母或数字。';
-      }
-      if (!displayName) {
-        fields.displayName = '请输入显示名。';
-      }
-      if (Object.keys(fields).length > 0) {
-        throw new ApiClientError(422, {
-          error: 'validation',
-          message: '表单里有字段没填好。',
-          fields,
-        });
-      }
-      if (users.some((item) => item.username === username)) {
-        throw new ApiClientError(409, {
-          error: 'duplicate',
-          message: '这个用户名已经存在。',
-        });
-      }
+      return withMockReauth(() => {
+        const u = requireAdmin();
+        const username = input.username.trim();
+        const displayName = input.displayName.trim();
+        const fields: Record<string, string> = {};
+        if (!/^[a-z0-9]{3,32}$/.test(username)) {
+          fields.username = '用户名需要 3 到 32 位小写字母或数字。';
+        }
+        if (!displayName) {
+          fields.displayName = '请输入显示名。';
+        }
+        if (Object.keys(fields).length > 0) {
+          throw new ApiClientError(422, {
+            error: 'validation',
+            message: '表单里有字段没填好。',
+            fields,
+          });
+        }
+        if (users.some((item) => item.username === username)) {
+          throw new ApiClientError(409, {
+            error: 'duplicate',
+            message: '这个用户名已经存在。',
+          });
+        }
 
-      nextUserSeq += 1;
-      const tempPassword = genTempPassword();
-      const created: MockUserRecord = {
-        id: `usr-${nextUserSeq}`,
-        username,
-        displayName,
-        role: input.role,
-        disabled: false,
-        totpEnabled: false,
-        lastLoginAt: null,
-        createdAt: nowIso(),
-        password: tempPassword,
-        mustChangePassword: true,
-        mustEnrollTotp: settings.requireTotp,
-      };
-      users.push(created);
-      addAudit({
-        user: u.username,
-        type: 'user.create',
-        summary: `创建了用户 ${displayName}（${username}）`,
-        ok: true,
-        details: { username, role: input.role },
+        nextUserSeq += 1;
+        const tempPassword = genTempPassword();
+        const created: MockUserRecord = {
+          id: `usr-${nextUserSeq}`,
+          username,
+          displayName,
+          role: input.role,
+          disabled: false,
+          totpEnabled: false,
+          lastLoginAt: null,
+          createdAt: nowIso(),
+          password: tempPassword,
+          mustChangePassword: true,
+          mustEnrollTotp: settings.requireTotp,
+        };
+        users.push(created);
+        addAudit({
+          user: u.username,
+          type: 'user.create',
+          summary: `创建了用户 ${displayName}（${username}）`,
+          ok: true,
+          details: { username, role: input.role },
+        });
+        return {
+          user: toUser(created),
+          tempPassword,
+        };
       });
-      return {
-        user: toUser(created),
-        tempPassword,
-      };
     },
 
     async updateUser(id, input) {
-      const me = requireAdmin();
-      const target = users.find((item) => item.id === id);
-      if (!target) {
-        throw new ApiClientError(404, {
-          error: 'not_found',
-          message: '找不到这个用户。',
-        });
-      }
-
-      if (target.id === me.id) {
-        if (input.disabled === true || (input.role !== undefined && input.role !== target.role)) {
-          throw new ApiClientError(409, {
-            error: 'self_forbidden',
-            message: '不能停用或更改自己的角色。',
+      return withMockReauth(() => {
+        const me = requireAdmin();
+        const target = users.find((item) => item.id === id);
+        if (!target) {
+          throw new ApiClientError(404, {
+            error: 'not_found',
+            message: '找不到这个用户。',
           });
         }
-      }
 
-      const activeAdmins = users.filter((item) => item.role === 'admin' && !item.disabled);
-      const isTargetActiveAdmin = target.role === 'admin' && !target.disabled;
-      const willStopBeingActiveAdmin =
-        (input.role !== undefined && input.role !== 'admin') || input.disabled === true;
-      if (isTargetActiveAdmin && willStopBeingActiveAdmin && activeAdmins.length <= 1) {
-        throw new ApiClientError(409, {
-          error: 'last_admin',
-          message: '不能停用或降级最后一个管理员。',
+        if (target.id === me.id) {
+          if (input.disabled === true || (input.role !== undefined && input.role !== target.role)) {
+            throw new ApiClientError(409, {
+              error: 'self_forbidden',
+              message: '不能停用或更改自己的角色。',
+            });
+          }
+        }
+
+        const activeAdmins = users.filter((item) => item.role === 'admin' && !item.disabled);
+        const isTargetActiveAdmin = target.role === 'admin' && !target.disabled;
+        const willStopBeingActiveAdmin =
+          (input.role !== undefined && input.role !== 'admin') || input.disabled === true;
+        if (isTargetActiveAdmin && willStopBeingActiveAdmin && activeAdmins.length <= 1) {
+          throw new ApiClientError(409, {
+            error: 'last_admin',
+            message: '不能停用或降级最后一个管理员。',
+          });
+        }
+
+        if (input.displayName !== undefined) target.displayName = input.displayName.trim();
+        if (input.role !== undefined) target.role = input.role;
+        if (input.disabled !== undefined) target.disabled = input.disabled;
+
+        addAudit({
+          user: me.username,
+          type: 'user.update',
+          summary: `更新了用户 ${target.displayName}（${target.username}）的信息`,
+          ok: true,
+          details: { ...input },
         });
-      }
-
-      if (input.displayName !== undefined) target.displayName = input.displayName.trim();
-      if (input.role !== undefined) target.role = input.role;
-      if (input.disabled !== undefined) target.disabled = input.disabled;
-
-      addAudit({
-        user: me.username,
-        type: 'user.update',
-        summary: `更新了用户 ${target.displayName}（${target.username}）的信息`,
-        ok: true,
-        details: { ...input },
+        return toUser(target);
       });
-      return toUser(target);
     },
 
     async resetUserPassword(id) {
-      const me = requireAdmin();
-      const target = users.find((item) => item.id === id);
-      if (!target) {
-        throw new ApiClientError(404, {
-          error: 'not_found',
-          message: '找不到这个用户。',
+      return withMockReauth(() => {
+        const me = requireAdmin();
+        const target = users.find((item) => item.id === id);
+        if (!target) {
+          throw new ApiClientError(404, {
+            error: 'not_found',
+            message: '找不到这个用户。',
+          });
+        }
+        const tempPassword = genTempPassword();
+        target.password = tempPassword;
+        target.mustChangePassword = true;
+        addAudit({
+          user: me.username,
+          type: 'user.update',
+          summary: `重置了 ${target.username} 的登录密码`,
+          ok: true,
+          details: { username: target.username, action: 'reset-password' },
         });
-      }
-      const tempPassword = genTempPassword();
-      target.password = tempPassword;
-      target.mustChangePassword = true;
-      addAudit({
-        user: me.username,
-        type: 'user.update',
-        summary: `重置了 ${target.username} 的登录密码`,
-        ok: true,
-        details: { username: target.username, action: 'reset-password' },
+        return { tempPassword };
       });
-      return { tempPassword };
     },
 
     async resetUserTotp(id) {
-      const me = requireAdmin();
-      const target = users.find((item) => item.id === id);
-      if (!target) {
-        throw new ApiClientError(404, {
-          error: 'not_found',
-          message: '找不到这个用户。',
+      return withMockReauth(() => {
+        const me = requireAdmin();
+        const target = users.find((item) => item.id === id);
+        if (!target) {
+          throw new ApiClientError(404, {
+            error: 'not_found',
+            message: '找不到这个用户。',
+          });
+        }
+        target.totpEnabled = false;
+        target.mustEnrollTotp = settings.requireTotp;
+        addAudit({
+          user: me.username,
+          type: 'user.update',
+          summary: `重置了 ${target.username} 的两步验证`,
+          ok: true,
+          details: { username: target.username, action: 'reset-totp' },
         });
-      }
-      target.totpEnabled = false;
-      target.mustEnrollTotp = settings.requireTotp;
-      addAudit({
-        user: me.username,
-        type: 'user.update',
-        summary: `重置了 ${target.username} 的两步验证`,
-        ok: true,
-        details: { username: target.username, action: 'reset-totp' },
       });
     },
 
     async deleteUser(id) {
-      const me = requireAdmin();
-      const idx = users.findIndex((item) => item.id === id);
-      if (idx === -1) {
-        throw new ApiClientError(404, {
-          error: 'not_found',
-          message: '找不到这个用户。',
+      return withMockReauth(() => {
+        const me = requireAdmin();
+        const idx = users.findIndex((item) => item.id === id);
+        if (idx === -1) {
+          throw new ApiClientError(404, {
+            error: 'not_found',
+            message: '找不到这个用户。',
+          });
+        }
+        const target = users[idx];
+        if (target.id === me.id) {
+          throw new ApiClientError(409, {
+            error: 'self_forbidden',
+            message: '不能删除当前登录的自己。',
+          });
+        }
+        const activeAdmins = users.filter((item) => item.role === 'admin' && !item.disabled);
+        if (target.role === 'admin' && !target.disabled && activeAdmins.length <= 1) {
+          throw new ApiClientError(409, {
+            error: 'last_admin',
+            message: '不能删掉最后一个管理员。',
+          });
+        }
+        users.splice(idx, 1);
+        addAudit({
+          user: me.username,
+          type: 'user.delete',
+          summary: `删除了用户 ${target.displayName}（${target.username}）`,
+          ok: true,
+          details: { username: target.username },
         });
-      }
-      const target = users[idx];
-      if (target.id === me.id) {
-        throw new ApiClientError(409, {
-          error: 'self_forbidden',
-          message: '不能删除当前登录的自己。',
-        });
-      }
-      const activeAdmins = users.filter((item) => item.role === 'admin' && !item.disabled);
-      if (target.role === 'admin' && !target.disabled && activeAdmins.length <= 1) {
-        throw new ApiClientError(409, {
-          error: 'last_admin',
-          message: '不能删掉最后一个管理员。',
-        });
-      }
-      users.splice(idx, 1);
-      addAudit({
-        user: me.username,
-        type: 'user.delete',
-        summary: `删除了用户 ${target.displayName}（${target.username}）`,
-        ok: true,
-        details: { username: target.username },
       });
     },
 
@@ -1246,26 +1475,28 @@ function createMockState() {
     },
 
     async updateSettings(input) {
-      const me = requireAdmin();
-      const next: Settings = {
-        ...settings,
-        ...input,
-      };
-      if (next.idleTimeoutMin < 5) next.idleTimeoutMin = 5;
-      if (next.idleTimeoutMin > 120) next.idleTimeoutMin = 120;
-      if (next.maxSessionHours < 1) next.maxSessionHours = 1;
-      if (next.maxLoginFailures < 1) next.maxLoginFailures = 1;
-      if (next.lockoutMin < 1) next.lockoutMin = 1;
+      return withMockReauth(() => {
+        const me = requireAdmin();
+        const next: Settings = {
+          ...settings,
+          ...input,
+        };
+        if (next.idleTimeoutMin < 5) next.idleTimeoutMin = 5;
+        if (next.idleTimeoutMin > 120) next.idleTimeoutMin = 120;
+        if (next.maxSessionHours < 1) next.maxSessionHours = 1;
+        if (next.maxLoginFailures < 1) next.maxLoginFailures = 1;
+        if (next.lockoutMin < 1) next.lockoutMin = 1;
 
-      settings = next;
-      addAudit({
-        user: me.username,
-        type: 'settings.update',
-        summary: '更新了安全设置',
-        ok: true,
-        details: { ...input },
+        settings = next;
+        addAudit({
+          user: me.username,
+          type: 'settings.update',
+          summary: '更新了安全设置',
+          ok: true,
+          details: { ...input },
+        });
+        return { ...settings };
       });
-      return { ...settings };
     },
 
     async testWebhook() {

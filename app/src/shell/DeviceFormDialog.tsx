@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import type { Device, DeviceInput } from '@contract';
 import { getApi } from '../api';
-import { isApiError } from '../api/client';
+import { isApiError, isReauthCancelledError } from '../api/client';
 import { Button, Dialog, Field, Switch, useToast } from '../ui';
 import { DEVICES_QUERY_KEY, deviceDetailQueryKey } from './devices';
 import styles from './DeviceFormDialog.module.css';
@@ -174,6 +174,9 @@ export function DeviceFormDialog({ open, onClose, device }: DeviceFormDialogProp
       }
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) {
+        return;
+      }
       if (isApiError(err)) {
         if (err.error === 'host_not_allowed') {
           setFieldErrors({ host: err.message });

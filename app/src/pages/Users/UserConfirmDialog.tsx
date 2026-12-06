@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { User } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { Button, Dialog, useToast } from '../../ui';
 import styles from './UserConfirmDialog.module.css';
 
@@ -65,11 +65,12 @@ export function UserConfirmDialog({
       onClose();
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) return;
       const message = isApiError(err)
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '操作失败，请稍后再试。';
+          : '没连上服务器，这一步没有做成。请再试一次。';
       toast.show({ message, tone: 'error' });
     }
   }

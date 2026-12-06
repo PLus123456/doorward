@@ -1,0 +1,17 @@
+.staleBanner {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  border-radius: var(--r-control);
+  background: var(--orange-wash);
+  color: var(--orange);
+  font-size: var(--fs-small);
+}
+
+.staleText {
+  margin: 0;
+}

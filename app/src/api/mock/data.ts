@@ -34,6 +34,7 @@ export interface MockDeviceRecord {
   overview: DeviceOverview | null;
   overviewError: string | null;
   ignorePowerChange?: boolean;
+  disablePowerOn?: boolean;
 }
 
 export interface MockUserRecord extends User {
@@ -554,6 +555,16 @@ export function createInitialAuditRecords(): AuditRecord[] {
       summary: '删除了设备 旧测试机（198.51.100.90）',
       ok: true,
       details: { host: '198.51.100.90' },
+    },
+    {
+      user: 'admin',
+      ip: '198.51.100.50',
+      type: 'advanced.op',
+      deviceId: 'dev-lab',
+      deviceName: '实验室主机',
+      summary: '在高级控制台修改了 实验室主机 的网络设置',
+      ok: true,
+      details: { resource: 'AMT_EthernetPortSettings', action: 'Put' },
     },
   ];
 

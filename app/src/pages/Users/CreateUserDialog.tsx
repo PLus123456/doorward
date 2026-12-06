@@ -3,7 +3,7 @@ import type { FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { Role } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { Button, Dialog, Field } from '../../ui';
 import { RoleRadioGroup } from './RoleRadioGroup';
 import styles from './CreateUserDialog.module.css';
@@ -79,6 +79,7 @@ export function CreateUserDialog({
       onCreated(res.tempPassword);
     } catch (err) {
       setSubmitting(false);
+      if (isReauthCancelledError(err)) return;
       if (isApiError(err)) {
         if (err.error === 'duplicate') {
           setFieldErrors({ username: err.message });

@@ -81,7 +81,7 @@ function startPowerPoll(
     if (task.cancelled || activePolls.get(device.id) !== task) return;
 
     try {
-      const fresh = await getApi().getDevice(device.id, { fresh: true });
+      const fresh = await getApi().getDevice(device.id);
       if (task.cancelled || activePolls.get(device.id) !== task) return;
 
       latest = fresh;

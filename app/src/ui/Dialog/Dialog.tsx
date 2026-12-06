@@ -11,6 +11,7 @@ export interface DialogProps {
   footer?: ReactNode;
   maxWidth?: number;
   closeOnOverlayClick?: boolean;
+  closeOnEscape?: boolean;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -36,6 +37,7 @@ export function Dialog({
   footer,
   maxWidth = 480,
   closeOnOverlayClick = true,
+  closeOnEscape = true,
 }: DialogProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -86,7 +88,9 @@ export function Dialog({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      if (closeOnEscape) {
+        onClose();
+      }
       return;
     }
 

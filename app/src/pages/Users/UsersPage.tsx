@@ -3,7 +3,7 @@ import type { KeyboardEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { User } from '@contract';
 import { getApi } from '../../api';
-import { isApiError } from '../../api/client';
+import { isApiError, isReauthCancelledError } from '../../api/client';
 import { formatFullTime, formatTime } from '../../lib/format';
 import { roleLabel } from '../../lib/words';
 import {
@@ -67,11 +67,12 @@ export function UsersPage() {
         tone: 'success',
       });
     } catch (err) {
+      if (isReauthCancelledError(err)) return;
       const message = isApiError(err)
         ? err.message
         : err instanceof Error && err.message
           ? err.message
-          : '操作失败，请稍后再试。';
+          : '没连上服务器，这一步没有做成。请再试一次。';
       toast.show({ message, tone: 'error' });
     } finally {
       setTogglingId(null);

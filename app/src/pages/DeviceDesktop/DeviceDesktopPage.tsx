@@ -346,7 +346,6 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
   const isConnected = linkState === 'connected';
   const currentQuality: DesktopQuality = session?.quality ?? 'color64k';
   const badge = statusBadgeInfo(linkState);
-  const aspectRatioCss = stats ? `${stats.width} / ${stats.height}` : '16 / 9';
   const aspectRatioNum = stats && stats.height > 0 ? stats.width / stats.height : 16 / 9;
 
   const specialKeyItems: MenuItem[] = SPECIAL_KEY_ITEMS.map((item) => ({
@@ -374,13 +373,13 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
     },
   ];
 
+  const canPowerOn = detail.availablePowerActions.includes('on');
   const isPowerOffLike =
     detail.power.state === 'off' ||
     detail.power.state === 'sleep' ||
     detail.power.state === 'hibernate';
 
   const stageStyle = {
-    aspectRatio: isFullscreen ? undefined : aspectRatioCss,
     '--desktop-ar': String(aspectRatioNum),
   } as CSSProperties;
 
@@ -429,14 +428,16 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
                 {`这台机器现在是${powerStateLabel(detail.power.state)}，没有画面。`}
               </p>
               <div className={styles.stateActions}>
-                <Button
-                  variant="primary"
-                  onDark
-                  icon="power"
-                  onClick={() => setPowerDialogOpen(true)}
-                >
-                  开机
-                </Button>
+                {canPowerOn ? (
+                  <Button
+                    variant="primary"
+                    onDark
+                    icon="power"
+                    onClick={() => setPowerDialogOpen(true)}
+                  >
+                    开机
+                  </Button>
+                ) : null}
                 <Button
                   variant="secondary"
                   onDark
@@ -594,7 +595,6 @@ function DesktopStage({ detail, onNoteChange }: DesktopStageProps) {
                 active: true,
                 icon: 'disc',
                 rightIcon: undefined,
-                disabled: !isConnected,
               }}
               items={unmountItems}
             />

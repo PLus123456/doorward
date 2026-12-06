@@ -128,7 +128,7 @@ describe('UsersPage', () => {
         createdAt: '2026-12-05T12:00:00Z',
       };
       users = [...users, created];
-      return { user: created, tempPassword: 'TempPass!987' };
+      return { user: created, tempPassword: 'mock' };
     });
 
     setApi({
@@ -163,7 +163,7 @@ describe('UsersPage', () => {
     expect(
       within(pwdDialog).getByText('只显示这一次。对方第一次登录要改掉它。'),
     ).toBeInTheDocument();
-    expect(within(pwdDialog).getByText('TempPass!987')).toBeInTheDocument();
+    expect(within(pwdDialog).getByText('mock')).toBeInTheDocument();
 
     // 临时密码弹窗打开时，添加弹窗应已关闭
     expect(screen.queryByRole('dialog', { name: '添加用户' })).not.toBeInTheDocument();
@@ -171,7 +171,7 @@ describe('UsersPage', () => {
     // 点击关闭后临时密码立刻从页面消失
     fireEvent.click(within(pwdDialog).getByRole('button', { name: '我记好了' }));
     expect(screen.queryByRole('dialog', { name: '临时密码' })).not.toBeInTheDocument();
-    expect(screen.queryByText('TempPass!987')).not.toBeInTheDocument();
+    expect(screen.queryByText('mock')).not.toBeInTheDocument();
     expect(await screen.findByText('新同事')).toBeInTheDocument();
   });
 
@@ -195,7 +195,7 @@ describe('UsersPage', () => {
         return users.find((u) => u.id === id)!;
       },
     );
-    const resetPasswordMock = vi.fn(async () => ({ tempPassword: 'ResetPwd#321' }));
+    const resetPasswordMock = vi.fn(async () => ({ tempPassword: 'mock' }));
     const resetTotpMock = vi.fn(async (id: string) => {
       users = users.map((u) => (u.id === id ? { ...u, totpEnabled: false } : u));
     });
@@ -245,9 +245,9 @@ describe('UsersPage', () => {
     fireEvent.click(within(confirmPwdDialog).getByRole('button', { name: '重置密码' }));
 
     const tempPwdDialog = await screen.findByRole('dialog', { name: '临时密码' });
-    expect(within(tempPwdDialog).getByText('ResetPwd#321')).toBeInTheDocument();
+    expect(within(tempPwdDialog).getByText('mock')).toBeInTheDocument();
     fireEvent.click(within(tempPwdDialog).getByRole('button', { name: '我记好了' }));
-    expect(screen.queryByText('ResetPwd#321')).not.toBeInTheDocument();
+    expect(screen.queryByText('mock')).not.toBeInTheDocument();
 
     // 第 2 行 ops：重置两步验证 -> 确认 -> Toast
     fireEvent.click(screen.getAllByRole('button', { name: '更多操作' })[1]);

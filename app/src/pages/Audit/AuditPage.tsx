@@ -36,7 +36,7 @@ const TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'login.ok,login.fail,login.locked,logout', label: '登录' },
   { value: 'session.start,session.end', label: '连接' },
   { value: 'power', label: '电源' },
-  { value: 'device.create,device.update,device.delete', label: '设备变更' },
+  { value: 'device.create,device.update,device.delete,advanced.op', label: '设备变更' },
   {
     value: 'user.create,user.update,user.delete,account.password,account.totp,settings.update',
     label: '用户和设置',
@@ -265,7 +265,7 @@ export function AuditPage() {
   let sessionsContent: ReactNode;
   if (activeSessionsQuery.isPending) {
     sessionsContent = <Skeleton lines={2} />;
-  } else if (activeSessionsQuery.error) {
+  } else if (activeSessionsQuery.error && !activeSessionsQuery.data) {
     sessionsContent = (
       <ErrorState
         message={resolveErrorMessage(activeSessionsQuery.error, '连接列表读不到，请稍后再试。')}
@@ -289,7 +289,9 @@ export function AuditPage() {
                   {sessionKindLabel(s.kind)}
                 </span>
                 <span className={styles.mono}>
-                  {`已连 ${formatDuration(Date.now() - Date.parse(s.since))} · ${s.ip}`}
+                  {s.ip
+                    ? `已连 ${formatDuration(Date.now() - Date.parse(s.since))} · ${s.ip}`
+                    : `已连 ${formatDuration(Date.now() - Date.parse(s.since))}`}
                 </span>
                 {canKill ? (
                   <Button
@@ -387,6 +389,7 @@ export function AuditPage() {
             label="用户"
             className={styles.filterField}
             value={userParam}
+            hint={usersQuery.isError ? '清单读不到' : undefined}
             onChange={(e) => updateFilter('user', e.target.value)}
           >
             <option value="">全部</option>
@@ -403,6 +406,7 @@ export function AuditPage() {
           label="设备"
           className={styles.filterField}
           value={deviceIdParam}
+          hint={devicesQuery.isError ? '清单读不到' : undefined}
           onChange={(e) => updateFilter('deviceId', e.target.value)}
         >
           <option value="">全部</option>

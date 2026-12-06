@@ -1,5 +1,6 @@
 import { Link, useParams } from 'react-router-dom';
 import type { DeviceDetail } from '@contract';
+import { getLegacyPlaceholder } from '../../sdk';
 import { DevicePageShell } from '../../shell/DevicePageShell';
 import { Button, EmptyState, Icon, Panel } from '../../ui';
 import { findAdvancedPanel } from './panels';
@@ -25,7 +26,7 @@ function DeviceAdvancedPanelContent({ detail }: { detail: DeviceDetail }) {
     );
   }
 
-  const isMock = Boolean(import.meta.env.VITE_MOCK);
+  const placeholderText = getLegacyPlaceholder();
   const iframeSrc = `/legacy/?device=${encodeURIComponent(detail.id)}&panel=${item.panel}&embed=1`;
 
   return (
@@ -38,9 +39,9 @@ function DeviceAdvancedPanelContent({ detail }: { detail: DeviceDetail }) {
         <h2 className={styles.panelTitle}>{item.name}</h2>
       </div>
 
-      {isMock ? (
+      {placeholderText ? (
         <div className={styles.mockPlaceholder} role="status">
-          原版界面（联调后才有）
+          {placeholderText}
         </div>
       ) : (
         <iframe className={styles.frame} src={iframeSrc} title={item.name} />

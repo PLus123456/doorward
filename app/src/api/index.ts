@@ -38,6 +38,10 @@ export interface Api {
   submitTotp(input: { code: string } | { recoveryCode: string }): Promise<{ next: 'done' }>;
   logout(): Promise<void>;
   getSession(): Promise<SessionInfo>;
+  touchSession(): Promise<void>;
+  reauth(
+    input: { password: string; code: string } | { password: string; recoveryCode: string },
+  ): Promise<void>;
   changePassword(input: { current: string; next: string }): Promise<void>;
   setupTotp(): Promise<TotpSetup>;
   enableTotp(input: { code: string }): Promise<{ recoveryCodes: string[] }>;
@@ -117,6 +121,21 @@ export const realApi: Api = {
     const res = await apiFetch<SessionInfo>('/api/session');
     setCsrfToken(res.csrfToken);
     return res;
+  },
+
+  touchSession() {
+    return apiFetch<void>('/api/session/touch', {
+      method: 'POST',
+      skipReauth: true,
+    });
+  },
+
+  reauth(input) {
+    return apiFetch<void>('/api/account/reauth', {
+      method: 'POST',
+      body: input,
+      skipReauth: true,
+    });
   },
 
   changePassword(input) {

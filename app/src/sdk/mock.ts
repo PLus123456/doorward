@@ -13,9 +13,42 @@ import type {
 
 console.info('AMT_MOCK_BUILD');
 
+/** 仅在 mock 模式下使用的高级原版子页占位文案（正式构建不引入此模块） */
+export const MOCK_LEGACY_PLACEHOLDER = '原版界面（联调后才有）';
+
+let mockDesktopSize = { width: 1280, height: 720 };
+const desktopResizeListeners = new Set<() => void>();
+
+/** 供 mock 调试切换模拟远程桌面分辨率（例如 1280x720 或 640x384） */
+export function setMockDesktopSize(width: number, height: number): void {
+  if (width > 0 && height > 0) {
+    mockDesktopSize = { width: Math.round(width), height: Math.round(height) };
+    for (const cb of desktopResizeListeners) {
+      cb();
+    }
+  }
+}
+
 function getMockScenario(): string | null {
   if (typeof window === 'undefined') return null;
   return new URLSearchParams(window.location.search).get('mock');
+}
+
+function getEffectiveDesktopSize(): { width: number; height: number } {
+  if (typeof window !== 'undefined') {
+    const raw = new URLSearchParams(window.location.search).get('mockSize');
+    if (raw) {
+      const m = /^(\d+)x(\d+)$/i.exec(raw.trim());
+      if (m) {
+        const width = Number(m[1]);
+        const height = Number(m[2]);
+        if (width > 0 && height > 0) {
+          return { width, height };
+        }
+      }
+    }
+  }
+  return mockDesktopSize;
 }
 
 const PALETTES: Record<DesktopQuality, string[]> = {
@@ -47,45 +80,55 @@ function drawDesktopFrame(
 
   const w = canvas.width || 1280;
   const h = canvas.height || 720;
+  const footerH = Math.min(140, Math.round(h * 0.22));
   const bars = PALETTES[quality];
   const barW = w / bars.length;
 
   for (let i = 0; i < bars.length; i++) {
     ctx.fillStyle = bars[i];
-    ctx.fillRect(i * barW, 0, Math.ceil(barW), h - 140);
+    ctx.fillRect(i * barW, 0, Math.ceil(barW), h - footerH);
   }
 
   // 底部信息条
   ctx.fillStyle = '#171A1F';
-  ctx.fillRect(0, h - 140, w, 140);
+  ctx.fillRect(0, h - footerH, w, footerH);
 
   // 中央时间卡片
+  const cardW = Math.min(520, Math.round(w * 0.78));
+  const cardH = Math.min(150, Math.round((h - footerH) * 0.52));
+  const cardX = Math.round((w - cardW) / 2);
+  const cardY = Math.round((h - footerH - cardH) / 2);
   ctx.fillStyle = 'rgba(23, 26, 31, 0.85)';
-  ctx.fillRect(w / 2 - 260, h / 2 - 110, 520, 150);
+  ctx.fillRect(cardX, cardY, cardW, cardH);
 
+  const scale = Math.min(1, w / 960);
   ctx.fillStyle = '#E8EAED';
-  ctx.font = 'bold 34px ui-monospace, monospace';
+  ctx.font = `bold ${Math.max(20, Math.round(34 * scale))}px ui-monospace, monospace`;
   ctx.textAlign = 'center';
   const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  ctx.fillText(nowStr, w / 2, h / 2 - 35);
+  ctx.fillText(nowStr, w / 2, cardY + Math.round(cardH * 0.45));
 
   ctx.fillStyle = '#B4B9C2';
-  ctx.font = '18px sans-serif';
+  ctx.font = `${Math.max(12, Math.round(18 * scale))}px sans-serif`;
   ctx.fillText(
-    `远程桌面模拟画面 · 设备 ${deviceId} · ${QUALITY_TEXT[quality]}${viewOnly ? ' · 只看' : ''}`,
+    `远程桌面模拟画面 · ${deviceId} · ${w}×${h} · ${QUALITY_TEXT[quality]}${viewOnly ? ' · 只看' : ''}`,
     w / 2,
-    h / 2 + 12,
+    cardY + Math.round(cardH * 0.78),
   );
 
   // 底部按键反馈
   ctx.textAlign = 'left';
   ctx.fillStyle = '#2DD4BF';
-  ctx.font = '16px ui-monospace, monospace';
-  ctx.fillText(`画质: ${QUALITY_TEXT[quality]} (${quality})   只看模式: ${viewOnly ? '开' : '关'}`, 32, h - 86);
+  ctx.font = `${Math.max(12, Math.round(16 * scale))}px ui-monospace, monospace`;
+  ctx.fillText(
+    `画质: ${QUALITY_TEXT[quality]} (${quality})   只看模式: ${viewOnly ? '开' : '关'}`,
+    24,
+    h - Math.round(footerH * 0.58),
+  );
 
   ctx.fillStyle = '#E8EAED';
-  ctx.font = '18px ui-monospace, monospace';
-  ctx.fillText(`最近按键: ${lastAction || '（暂无）'}`, 32, h - 44);
+  ctx.font = `${Math.max(12, Math.round(18 * scale))}px ui-monospace, monospace`;
+  ctx.fillText(`最近按键: ${lastAction || '（暂无）'}`, 24, h - Math.round(footerH * 0.22));
 }
 
 export const mockSdk: AmtSdk = {
@@ -114,6 +157,28 @@ export const mockSdk: AmtSdk = {
       drawDesktopFrame(opts.canvas, opts.deviceId, quality, viewOnly, lastAction);
     };
 
+    const emitStats = () => {
+      const size = getEffectiveDesktopSize();
+      for (const cb of statsListeners) {
+        cb({
+          connectedMs,
+          bytesIn,
+          bytesOut,
+          width: size.width,
+          height: size.height,
+        });
+      }
+    };
+
+    const handleResize = () => {
+      if (state !== 'connected') return;
+      const size = getEffectiveDesktopSize();
+      opts.canvas.width = size.width;
+      opts.canvas.height = size.height;
+      drawDesktopFrame(opts.canvas, opts.deviceId, quality, viewOnly, lastAction);
+      emitStats();
+    };
+
     const cleanup = () => {
       if (connectTimer) {
         clearTimeout(connectTimer);
@@ -131,6 +196,7 @@ export const mockSdk: AmtSdk = {
         clearInterval(statsTimer);
         statsTimer = null;
       }
+      desktopResizeListeners.delete(handleResize);
       opts.canvas.removeEventListener('keydown', handleCanvasKey);
     };
 
@@ -144,11 +210,14 @@ export const mockSdk: AmtSdk = {
 
     const enterConnected = () => {
       if (state === 'closed') return;
-      opts.canvas.width = 1280;
-      opts.canvas.height = 720;
+      const size = getEffectiveDesktopSize();
+      opts.canvas.width = size.width;
+      opts.canvas.height = size.height;
+      desktopResizeListeners.add(handleResize);
       opts.canvas.addEventListener('keydown', handleCanvasKey);
       emitState('connected');
       drawDesktopFrame(opts.canvas, opts.deviceId, quality, viewOnly, lastAction);
+      emitStats();
 
       drawTimer = setInterval(() => {
         if (state === 'connected') {
@@ -161,15 +230,7 @@ export const mockSdk: AmtSdk = {
         connectedMs += 1000;
         bytesIn += 28672;
         bytesOut += 1024;
-        for (const cb of statsListeners) {
-          cb({
-            connectedMs,
-            bytesIn,
-            bytesOut,
-            width: 1280,
-            height: 720,
-          });
-        }
+        emitStats();
       }, 1000);
     };
 

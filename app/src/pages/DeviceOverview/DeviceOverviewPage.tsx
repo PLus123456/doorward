@@ -72,6 +72,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
   const firstSession = detail.activeSessions[0] ?? null;
 
   const canShowQuickActions = isOperator && detail.reachable !== false;
+  const canPowerOn = detail.availablePowerActions.includes('on');
   const powerState = detail.power.state;
   const isOnOrUnknown = powerState === 'on' || powerState === 'unknown';
   const isOffOrSleep =
@@ -188,7 +189,7 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
       return <Skeleton lines={4} />;
     }
 
-    if (auditQuery.error) {
+    if (auditQuery.error && !auditQuery.data) {
       const message = isApiError(auditQuery.error)
         ? auditQuery.error.message
         : auditQuery.error instanceof Error && auditQuery.error.message
@@ -275,13 +276,15 @@ function DeviceOverviewContent({ detail }: { detail: DeviceDetail }) {
                 </>
               ) : (
                 <>
-                  <Button
-                    variant="primary"
-                    icon="power"
-                    onClick={() => setPowerOnOpen(true)}
-                  >
-                    开机
-                  </Button>
+                  {canPowerOn ? (
+                    <Button
+                      variant="primary"
+                      icon="power"
+                      onClick={() => setPowerOnOpen(true)}
+                    >
+                      开机
+                    </Button>
+                  ) : null}
                   <Button
                     variant="secondary"
                     icon="monitor"

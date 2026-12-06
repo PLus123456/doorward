@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import type { Role, SessionInfo } from '@contract';
 import { getApi } from '../api';
-import { isApiError, setCsrfToken } from '../api/client';
+import { cancelPendingReauth, isApiError, setCsrfToken } from '../api/client';
 import { cancelAllPowerPolls } from './usePowerAction';
 
 export const SESSION_QUERY_KEY = ['session'] as const;
@@ -36,11 +36,20 @@ export function safeFromPath(raw: string | null): string {
   return raw;
 }
 
-/** 读取当前登录会话；401 unauthenticated 表示未登录，其余错误原样暴露 */
+/** 读取当前登录会话；401 unauthenticated 缓存为 null 避免打开登录页重复探测，其余错误原样暴露 */
 export function useSession() {
-  return useQuery<SessionInfo>({
+  return useQuery<SessionInfo | null>({
     queryKey: SESSION_QUERY_KEY,
-    queryFn: () => getApi().getSession(),
+    queryFn: async () => {
+      try {
+        return await getApi().getSession();
+      } catch (err) {
+        if (isUnauthenticatedError(err)) {
+          return null;
+        }
+        throw err;
+      }
+    },
     retry: false,
     staleTime: 30_000,
   });
@@ -60,9 +69,13 @@ export function useLogout() {
       }
     },
     onSettled: () => {
+      cancelPendingReauth();
       cancelAllPowerPolls();
       setCsrfToken(null);
-      queryClient.removeQueries();
+      queryClient.removeQueries({
+        predicate: (q) => q.queryKey[0] !== SESSION_QUERY_KEY[0],
+      });
+      queryClient.setQueryData(SESSION_QUERY_KEY, null);
       void navigate('/login', { replace: true });
     },
   });

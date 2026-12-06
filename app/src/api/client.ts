@@ -24,6 +24,19 @@ export function isApiError(err: unknown): err is ApiClientError {
   return err instanceof ApiClientError;
 }
 
+/** 构造用户主动取消「再验证一次」时的内部错误对象 */
+export function createReauthCancelledError(): ApiClientError {
+  return new ApiClientError(403, {
+    error: 'reauth_cancelled',
+    message: '已取消身份验证。',
+  });
+}
+
+/** 判断异常是否为用户主动取消「再验证一次」弹窗 */
+export function isReauthCancelledError(err: unknown): boolean {
+  return isApiError(err) && err.error === 'reauth_cancelled';
+}
+
 let csrfToken: string | null = null;
 
 /** 设置当前会话的 CSRF token */
@@ -59,11 +72,48 @@ export function notifySetupRequired(): void {
   authHandlers.onSetupRequired?.();
 }
 
+type ReauthHandler = () => Promise<boolean>;
+
+let reauthHandler: ReauthHandler | null = null;
+let pendingReauth: Promise<boolean> | null = null;
+let cancelReauthHook: (() => void) | null = null;
+
+/** 注册全局「再验证一次」弹窗处理器（由 shell/ReauthDialog 挂载时注册） */
+export function setReauthHandler(
+  handler: ReauthHandler | null,
+  onCancel?: (() => void) | null,
+): void {
+  reauthHandler = handler;
+  cancelReauthHook = onCancel ?? null;
+}
+
+/** 主动取消正在显示的「再验证一次」弹窗（例如登录过期或退出登录时） */
+export function cancelPendingReauth(): void {
+  cancelReauthHook?.();
+}
+
+/** 触发全局「再验证一次」弹窗；并发请求合并为同一次弹窗结果 */
+export function requestReauth(): Promise<boolean> {
+  if (!reauthHandler) {
+    return Promise.resolve(false);
+  }
+  if (!pendingReauth) {
+    const wrapped = reauthHandler().finally(() => {
+      if (pendingReauth === wrapped) {
+        pendingReauth = null;
+      }
+    });
+    pendingReauth = wrapped;
+  }
+  return pendingReauth;
+}
+
 export interface ApiFetchOptions {
   method?: string;
   body?: unknown;
   skipCsrf?: boolean;
   skipAuthRedirect?: boolean;
+  skipReauth?: boolean;
 }
 
 /** 统一封装的 JSON 请求方法，自动附带凭据、CSRF 请求头并处理非 2xx 错误 */
@@ -113,7 +163,7 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
     const message =
       typeof parsed?.message === 'string' && parsed.message
         ? parsed.message
-        : '请求出错，请稍后再试。';
+        : '没连上服务器，这一步没有做成。请再试一次。';
 
     const clientErr = new ApiClientError(res.status, {
       error: errorCode,
@@ -130,6 +180,17 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
       !options.skipAuthRedirect
     ) {
       notifySetupRequired();
+    } else if (
+      res.status === 403 &&
+      errorCode === 'reauth_required' &&
+      !options.skipReauth &&
+      reauthHandler
+    ) {
+      const verified = await requestReauth();
+      if (verified) {
+        return apiFetch<T>(path, { ...options, skipReauth: true });
+      }
+      throw createReauthCancelledError();
     }
 
     throw clientErr;

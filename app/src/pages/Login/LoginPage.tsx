@@ -29,6 +29,8 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lockSeconds, setLockSeconds] = useState(0);
+  const [lockKind, setLockKind] = useState<'locked' | 'rate_limited'>('locked');
+  const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
 
   // 用 ref 防止输满 6 位自动提交与表单提交同时触发重复请求
   const submittingRef = useRef(false);
@@ -63,11 +65,13 @@ export function LoginPage() {
         setErrorMessage('验证码不对。');
         return;
       }
-      if (err.error === 'locked') {
+      if (err.status === 429 || err.error === 'locked' || err.error === 'rate_limited') {
         const sec =
           typeof err.retryAfterSec === 'number' && err.retryAfterSec > 0
             ? Math.ceil(err.retryAfterSec)
             : DEFAULT_LOCK_SECONDS;
+        setLockKind(err.error === 'locked' ? 'locked' : 'rate_limited');
+        setRateLimitMessage(err.message);
         setErrorMessage(null);
         setLockSeconds(sec);
         return;
@@ -165,7 +169,9 @@ export function LoginPage() {
 
   const displayedError =
     lockSeconds > 0
-      ? `输错太多次，${Math.floor(lockSeconds / 60)} 分 ${lockSeconds % 60} 秒后再试。`
+      ? lockKind === 'locked'
+        ? `输错太多次，${Math.floor(lockSeconds / 60)} 分 ${lockSeconds % 60} 秒后再试。`
+        : `${rateLimitMessage || '请求太频繁'}（${Math.floor(lockSeconds / 60)} 分 ${lockSeconds % 60} 秒后再试）`
       : errorMessage;
 
   return (

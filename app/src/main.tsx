@@ -5,9 +5,12 @@ import { RouterProvider } from 'react-router-dom';
 import './styles/tokens.css';
 import './styles/base.css';
 import { setApi } from './api';
-import { setAuthHandlers } from './api/client';
-import { setSdk } from './sdk';
+import { cancelPendingReauth, setAuthHandlers } from './api/client';
+import { setLegacyPlaceholder, setSdk } from './sdk';
+import { ActivityTracker } from './shell/ActivityTracker';
+import { ReauthDialog } from './shell/ReauthDialog';
 import { SESSION_QUERY_KEY } from './shell/session';
+import { cancelAllPowerPolls } from './shell/usePowerAction';
 import { ToastProvider } from './ui';
 import { router } from './router';
 
@@ -24,7 +27,16 @@ export const queryClient = new QueryClient({
 setAuthHandlers({
   onUnauthorized: () => {
     const hadSession = Boolean(queryClient.getQueryData(SESSION_QUERY_KEY));
-    queryClient.removeQueries();
+    if (!hadSession) {
+      return;
+    }
+
+    cancelPendingReauth();
+    cancelAllPowerPolls();
+    queryClient.removeQueries({
+      predicate: (q) => q.queryKey[0] !== SESSION_QUERY_KEY[0],
+    });
+    queryClient.setQueryData(SESSION_QUERY_KEY, null);
 
     const loc = router.state.location;
     if (loc.pathname === '/login') {
@@ -35,9 +47,7 @@ setAuthHandlers({
     if (from && from !== '/' && from !== '/setup') {
       sp.set('from', from);
     }
-    if (hadSession) {
-      sp.set('expired', '1');
-    }
+    sp.set('expired', '1');
     const qs = sp.toString();
     void router.navigate(qs ? `/login?${qs}` : '/login', { replace: true });
   },
@@ -50,14 +60,15 @@ setAuthHandlers({
 });
 
 async function bootstrap() {
-  // 仅在开发模式启用 VITE_MOCK 时动态引入 mock，确保正式构建产物不含 mock 代码
-  if (import.meta.env.VITE_MOCK) {
-    const [{ mockApi }, { mockSdk }] = await Promise.all([
+  // 仅在 VITE_MOCK === '1' 时动态引入 mock，确保正式构建产物不含 mock 代码
+  if (import.meta.env.VITE_MOCK === '1') {
+    const [{ mockApi }, { MOCK_LEGACY_PLACEHOLDER, mockSdk }] = await Promise.all([
       import('./api/mock'),
       import('./sdk/mock'),
     ]);
     setApi(mockApi);
     setSdk(mockSdk);
+    setLegacyPlaceholder(MOCK_LEGACY_PLACEHOLDER);
   }
 
   const rootEl = document.getElementById('root');
@@ -69,7 +80,10 @@ async function bootstrap() {
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
-          <RouterProvider router={router} />
+          <ActivityTracker>
+            <RouterProvider router={router} />
+            <ReauthDialog />
+          </ActivityTracker>
         </ToastProvider>
       </QueryClientProvider>
     </StrictMode>,

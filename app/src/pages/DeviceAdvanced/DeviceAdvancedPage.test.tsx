@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { DeviceDetail, SessionInfo } from '@contract';
 import { realApi, setApi } from '../../api';
+import { setLegacyPlaceholder } from '../../sdk';
+import { MOCK_LEGACY_PLACEHOLDER } from '../../sdk/mock';
 import { ToastProvider } from '../../ui';
 import { DeviceAdvancedPage } from './DeviceAdvancedPage';
 import { DeviceAdvancedPanelPage } from './DeviceAdvancedPanelPage';
@@ -70,7 +72,7 @@ function renderAdvancedRoute(initialPath: string) {
 afterEach(() => {
   cleanup();
   setApi(realApi);
-  vi.unstubAllEnvs();
+  setLegacyPlaceholder(null);
 });
 
 describe('DeviceAdvanced', () => {
@@ -114,7 +116,7 @@ describe('DeviceAdvanced', () => {
   });
 
   it('子页在非 mock 模式下生成正确的 legacy iframe src 与 title', async () => {
-    vi.stubEnv('VITE_MOCK', '');
+    setLegacyPlaceholder(null);
     renderAdvancedRoute('/devices/dev-lab/advanced/8');
 
     const iframe = await screen.findByTitle('网络设置');
@@ -133,10 +135,10 @@ describe('DeviceAdvanced', () => {
   });
 
   it('子页在 mock 模式下显示占位面板而不渲染 iframe', async () => {
-    vi.stubEnv('VITE_MOCK', '1');
+    setLegacyPlaceholder(MOCK_LEGACY_PLACEHOLDER);
     renderAdvancedRoute('/devices/dev-lab/advanced/17');
 
-    expect(await screen.findByText('原版界面（联调后才有）')).toBeInTheDocument();
+    expect(await screen.findByText(MOCK_LEGACY_PLACEHOLDER)).toBeInTheDocument();
     expect(screen.queryByTitle('互联网设置')).not.toBeInTheDocument();
   });
 

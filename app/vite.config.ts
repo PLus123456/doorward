@@ -1,8 +1,12 @@
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
-// 开发服务器配置：未启用 VITE_MOCK 时代理 /api、/legacy 与 WebSocket 到本机后端 3010
-const useMock = process.env.VITE_MOCK === '1' || process.env.VITE_MOCK === 'true';
+const appRoot = dirname(fileURLToPath(import.meta.url));
+
+// 开发服务器配置：仅在 VITE_MOCK === '1' 时启用 mock，否则代理 /api 与 /legacy 到本机后端 3010
+const useMock = process.env.VITE_MOCK === '1';
 const backendOrigin = 'http://127.0.0.1:3010';
 
 const proxyEntry = {
@@ -20,14 +24,17 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     fs: {
-      allow: ['..'],
+      allow: [
+        appRoot,
+        resolve(appRoot, '../sdk'),
+        resolve(appRoot, '../contract'),
+      ],
     },
     proxy: useMock
       ? undefined
       : {
           '/api': proxyEntry,
           '/legacy': proxyEntry,
-          '/ws': proxyEntry,
         },
   },
   test: {
