@@ -91,6 +91,60 @@ test('高级页构建版脚本只访问自有数据并在有限步骤内展开�
     ]);
   });
 
+  await t.test('普通值和小数组沿用文本表现，普通对象无需调用格式化访问器', () => {
+    let formattingReads = 0;
+    const report = { title: '巡检报告' };
+    Object.defineProperty(report, 'toString', {
+      get() { formattingReads++; return () => report.title; },
+    });
+    const run = runner([
+      'print "读数 {reading}，地点 {room}，已确认 {confirmed}，空值 {empty}"',
+      'print "权限 {realms}"',
+      'print "清单 {entries}"',
+      'print "设备 {report}"',
+    ], {
+      reading: 34, room: '北区', confirmed: false, empty: null, realms: [2, 3, 4],
+      entries: ['温度', [34, null], report], report,
+    });
+    const printed = [];
+    run.onConsole = value => printed.push(value);
+    for (let i = 0; i < 4; i++) run.step();
+    assert.deepEqual(printed, [
+      '读数 34，地点 北区，已确认 false，空值 null',
+      '权限 2,3,4',
+      '清单 温度,34,,[object Object]',
+      '设备 [object Object]',
+    ]);
+    assert.equal(formattingReads, 0);
+    assert.equal(run.getVar('_exception'), undefined);
+  });
+
+  await t.test('数组访问器和较深的目录结构在展开前受限，脚本仍能继续', () => {
+    let reads = 0;
+    const notes = [];
+    Object.defineProperty(notes, 0, {
+      enumerable: true,
+      get() { reads++; return '待填写'; },
+    });
+    let folders = ['目录'];
+    for (let level = 0; level < 8; level++) folders = [folders];
+    const run = runner([
+      'print "备注 {notes}"',
+      'print "目录 {folders}"',
+      'print "继续读取摘要"',
+    ], { notes, folders });
+    const printed = [];
+    run.onConsole = value => printed.push(value);
+    run.step();
+    assert.match(run.getVar('_exception'), /自有数据属性/);
+    assert.equal(reads, 0);
+    run.step();
+    assert.match(run.getVar('_exception'), /数组展开上限/);
+    run.step();
+    assert.equal(run.state, 0);
+    assert.deepEqual(printed, ['继续读取摘要']);
+  });
+
   await t.test('脚本可读取正常的 WS-Man 桩响应及其数组成员', () => {
     const run = runner([
       'split query "CIM_TemperatureSensor"',

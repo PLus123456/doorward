@@ -154,18 +154,54 @@ function script_setup(binary, startvars) {
         }
     }
 
+    function interpolationText(value, capacity, budget, depth = 0) {
+        if (Array.isArray(value)) {
+            const count = ownData(value, 'length')?.value;
+            if (depth >= 8 || !Number.isSafeInteger(count) || count < 0 || count > budget.positions) {
+                throw new Error('脚本变量插值超出数组展开上限。');
+            }
+            // 先检查下标数量和分隔符，再读取成员或分配输出。
+            budget.positions -= count;
+            let size = Math.max(0, count - 1);
+            if (size > capacity) throw new Error('脚本变量插值超出长度上限。');
+            const items = [];
+            for (let index = 0; index < count; index++) {
+                const property = Object.getOwnPropertyDescriptor(value, index);
+                if (property && !Object.hasOwn(property, 'value')) {
+                    throw new Error('脚本变量插值只接受数组中的自有数据属性。');
+                }
+                const item = property?.value;
+                const text = item == null ? '' : interpolationText(item, capacity - size, budget, depth + 1);
+                size += text.length;
+                items.push(text);
+            }
+            return items.join(',');
+        }
+
+        let text;
+        switch (typeof value) {
+            case 'string': text = value; break;
+            case 'number':
+            case 'boolean': text = String(value); break;
+            case 'object': text = value === null ? 'null' : '[object Object]'; break;
+            default: throw new Error('该数据类型不能用于脚本变量插值。');
+        }
+        if (text.length > capacity) throw new Error('脚本变量插值超出长度上限。');
+        return text;
+    }
+
     function interpolate(argument) {
         const maxPasses = 32;
         const maxLength = 1024 * 1024;
+        const budget = { positions: 4096 };
         // 每轮处理最内层占位符，保留按变量选取数组下标和嵌套路径的语法。
         for (var pass = 0; pass < maxPasses; pass++) {
             var length = argument.length;
             var expanded = argument.replace(/\{([^{}]+)\}/g, function (marker, path) {
                 var value = obj.getVar(path);
                 if (value === undefined) return marker;
-                var replacement = String(value);
+                var replacement = interpolationText(value, maxLength - length + marker.length, budget);
                 length += replacement.length - marker.length;
-                if (length > maxLength) throw new Error('脚本变量插值超出长度上限。');
                 return replacement;
             });
             if (expanded === argument || !expanded.includes('{')) return expanded;
