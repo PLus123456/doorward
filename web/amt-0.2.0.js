@@ -4,6 +4,8 @@
 * @version v0.2.0b
 */
 
+// amt-console：限制单次枚举的分页和结果数量，并固定后续请求的资源类。
+
 /**
  * Construct a AmtStackCreateService object, this ia the main Intel AMT communication stack.
  * @constructor
@@ -16,6 +18,8 @@ function AmtStackCreateService(wsmanStack) {
     obj.PendingBatchOperations = 0;
     obj.ActiveEnumsCount = 0;
     obj.MaxActiveEnumsCount = 1; // Maximum number of enumerations that can be done at the same time.
+    obj.MaxEnumerationPages = 64;
+    obj.MaxEnumerationItems = 4096;
     obj.onProcessChanged = null;
     var _MaxProcess = 0;
     var _LastProcess = 0;
@@ -62,64 +66,87 @@ function AmtStackCreateService(wsmanStack) {
     // Perform a WSMAN "ENUMERATE" operation.
     obj.Enum = function (name, callback, tag, pri) {
         if (obj.ActiveEnumsCount < obj.MaxActiveEnumsCount) {
-            //console.log('ENUM-DO', obj.ActiveEnumsCount, obj.MaxActiveEnumsCount, obj.PendingEnums.length);
-            obj.ActiveEnumsCount++; obj.wsman.ExecEnum(obj.CompleteName(name), function (ws, resuri, response, xstatus, tag0) { _up(); _EnumStartSink(name, response, callback, resuri, xstatus, tag0); }, tag, pri);
+            var enumeration = {
+                name: name, callback: callback, tag: tag, resource: obj.CompleteName(name),
+                items: [], pages: 0, cursor: null, finished: false
+            };
+            obj.ActiveEnumsCount++;
+            obj.wsman.ExecEnum(enumeration.resource, function (ws, resuri, response, status) {
+                _EnumPage(enumeration, response, status);
+            }, tag, pri);
         } else {
             obj.PendingEnums.push([name, callback, tag, pri]);
-            //console.log('ENUM-PENDING', obj.ActiveEnumsCount, obj.MaxActiveEnumsCount, obj.PendingEnums.length);
         }
         _up();
     }
 
-    // Private method
-    function _EnumStartSink(name, response, callback, resuri, status, tag, pri) {
-        if (status != 200) {
-            //console.log('Got ' + status + ' on _EnumStartSink for ' + name);
-            callback(obj, name, null, status, tag); _EnumDoNext(1); return;
+    function _EnumFinish(enumeration, status) {
+        if (enumeration.finished) return;
+        enumeration.finished = true;
+        var callback = enumeration.callback;
+        try {
+            callback(obj, enumeration.name, status === 200 ? enumeration.items : null, status, enumeration.tag);
+        } finally {
+            _EnumDoNext();
         }
-        if (response == null || response.Header['Method'] != 'EnumerateResponse' || !response.Body['EnumerationContext']) { callback(obj, name, null, 603, tag); _EnumDoNext(1); return; }
-        var enumctx = response.Body['EnumerationContext'];
-        obj.wsman.ExecPull(resuri, enumctx, function (ws, resuri, response, xstatus) { _EnumContinueSink(name, response, callback, resuri, [], xstatus, tag, pri); });
     }
 
-    // Private method
-    function _EnumContinueSink(name, response, callback, resuri, items, status, tag, pri) {
-        if (status != 200) {
-            //console.log('Got ' + status + ' on _EnumContinueSink for ' + name);
-            callback(obj, name, null, status, tag); _EnumDoNext(1); return;
+    function _EnumPage(enumeration, response, status) {
+        if (enumeration.finished) return;
+        if (status !== 200) return _EnumFinish(enumeration, status);
+        var initial = enumeration.pages++ === 0;
+        var unexpected = initial ? 603 : 604;
+        var body = response?.Body;
+        if (response?.Header?.Method !== (initial ? 'EnumerateResponse' : 'PullResponse') ||
+            body == null || typeof body !== 'object' || Array.isArray(body)) {
+            return _EnumFinish(enumeration, unexpected);
         }
-        if (response == null || response.Header['Method'] != 'PullResponse') { callback(obj, name, null, 604, tag); _EnumDoNext(1); return; }
-        for (var i in response.Body['Items']) {
-            if (response.Body['Items'][i] instanceof Array) {
-                for (var j in response.Body['Items'][i]) { if (typeof response.Body['Items'][i][j] != 'function') { items.push(response.Body['Items'][i][j]); } }
-            } else {
-                if (typeof response.Body['Items'][i] != 'function') { items.push(response.Body['Items'][i]); }
+
+        var group = body.Items;
+        var previousCount = enumeration.items.length;
+        if (group != null && group !== '') {
+            if (typeof group !== 'object' || Array.isArray(group)) return _EnumFinish(enumeration, unexpected);
+            for (var entry of Object.values(group)) {
+                for (var item of Array.isArray(entry) ? entry : [entry]) {
+                    if (typeof item === 'function') continue;
+                    if (enumeration.items.length >= obj.MaxEnumerationItems) return _EnumFinish(enumeration, 604);
+                    enumeration.items.push(item);
+                }
             }
         }
-        if (response.Body['EnumerationContext']) {
-            var enumctx = response.Body['EnumerationContext'];
-            obj.wsman.ExecPull(resuri, enumctx, function (ws, resuri, response, xstatus) { _EnumContinueSink(name, response, callback, resuri, items, xstatus, tag, 1); });
-        } else {
-            //console.log('ENUM-DONE');
-            _EnumDoNext(1);
-            callback(obj, name, items, status, tag);
-            _up();
+
+        if (Object.hasOwn(body, 'EndOfSequence')) return _EnumFinish(enumeration, 200);
+        var cursor = body.EnumerationContext;
+        if (cursor == null || cursor === '') {
+            return _EnumFinish(enumeration, initial || Object.hasOwn(body, 'Items') ? 200 : unexpected);
         }
+        // WS-Man 解析器会把整数和布尔文本转成原始类型，游标回传时按文本处理。
+        if (!['string', 'number', 'boolean'].includes(typeof cursor)) return _EnumFinish(enumeration, unexpected);
+        cursor = String(cursor);
+        if (!cursor.trim() || cursor.length > 1024) return _EnumFinish(enumeration, unexpected);
+        if (enumeration.pages >= obj.MaxEnumerationPages ||
+            (cursor === enumeration.cursor && enumeration.items.length === previousCount)) return _EnumFinish(enumeration, 604);
+        enumeration.cursor = cursor;
+        var xmlCursor = cursor.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        obj.wsman.ExecPull(enumeration.resource, xmlCursor, function (ws, resuri, response, status) {
+            _EnumPage(enumeration, response, status);
+        });
     }
 
-    // Private method
-    function _EnumDoNext(dec) {
-        obj.ActiveEnumsCount -= dec;
-        if ((obj.ActiveEnumsCount >= obj.MaxActiveEnumsCount) || (obj.PendingEnums.length == 0)) { _up(); return; }
-        var x = obj.PendingEnums.shift();
-        obj.Enum(x[0], x[1], x[2]);
-        _EnumDoNext(0);
+    function _EnumDoNext() {
+        obj.ActiveEnumsCount--;
+        while (obj.ActiveEnumsCount < obj.MaxActiveEnumsCount && obj.PendingEnums.length !== 0) {
+            var next = obj.PendingEnums.shift();
+            obj.Enum(next[0], next[1], next[2], next[3]);
+        }
+        _up();
     }
 
     // Perform a batch of WSMAN "ENUM" or "GET" operations.
     // Since we are pipelining, continueOnError is no longer supported
     obj.BatchEnum = function (batchname, names, callback, tag, continueOnError, pri) {
         var results = { _pending: names.length };
+        var enumerationError = 0;
         obj.PendingBatchOperations += names.length;
         //console.log('obj.PendingBatchOperations', obj.PendingBatchOperations);
         for (var i in names) {
@@ -132,9 +159,10 @@ function AmtStackCreateService(wsmanStack) {
                 //console.log('obj.PendingBatchOperations', obj.PendingBatchOperations);
                 _up();
                 tag0[2][name] = { response: (responses == null ? null : responses.Body), responses: responses, status: status };
+                if (status === 604) enumerationError = status;
                 if ((--tag0[2]._pending) == 0) {
                     delete tag0[2]._pending;
-                    callback.call(obj, obj, batchname, tag0[2], status, tag);
+                    callback.call(obj, obj, batchname, tag0[2], status === 200 ? enumerationError || status : status, tag);
                 }
             }, [batchname, names, results, (f == obj.Get ? 'Get' : 'Enum')], pri);
         }

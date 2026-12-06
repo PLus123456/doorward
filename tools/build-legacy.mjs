@@ -57,13 +57,6 @@ function compileAmt(source) {
   source = replaceRequired(source, /^ {20}console\.log\(e \+ ' ' \+ responses\.Body\['EventRecords'\]\[i\]\)\n/m, '');
   source = replaceRequired(source, /^ {16}\/\/ ###BEGIN###\{!Mode-MeshCentral2\}\n {16}\/\/ NodeJS detection\n[\s\S]*?^ {16}\/\/ ###BEGIN###\{Mode-MeshCentral2\}\n( {16}e = window\.atob\(ra\[i\]\);\n) {16}\/\/ ###END###\{Mode-MeshCentral2\}\n/m,
     '                e = window.atob(ra[i]);\n');
-  // 枚举后续页仍使用原请求的类，有的设备响应省略 ResourceURI。
-  source = replaceRequired(source, '_EnumStartSink(name, response, callback, resuri, xstatus, tag0);',
-    '_EnumStartSink(name, response, callback, obj.CompleteName(name), xstatus, tag0);');
-  for (const items of ['[]', 'items']) {
-    source = replaceRequired(source, `_EnumContinueSink(name, response, callback, resuri, ${items}, xstatus, tag,`,
-      `_EnumContinueSink(name, response, callback, obj.CompleteName(name), ${items}, xstatus, tag,`);
-  }
   return `// amt-console：构建版本省略取消配置等专用方法。服务端验证全部写操作。\n${source}`;
 }
 
