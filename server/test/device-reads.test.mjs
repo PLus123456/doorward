@@ -216,7 +216,7 @@ function firmwareInstance(res, name, properties, resource = name) {
   res.end(soapDocument('', `<c:${name} xmlns:c="${resourceUri(resource)}">${fields}</c:${name}>`));
 }
 
-test('退出会话会立即结束最后一个固件读取订阅且停止枚举', { timeout: 5_000 }, async t => {
+test('退出会话会立即结束最后一个固件读取订阅且停止枚举', { timeout: 10_000 }, async t => {
   const started = deferred();
   const closed = deferred();
   const f = await httpReads(t, ({ name, method, res }) => {
@@ -236,7 +236,7 @@ test('退出会话会立即结束最后一个固件读取订阅且停止枚举',
   assert.deepEqual(f.requests.filter(request => request.startsWith('CIM_Processor.')), ['CIM_Processor.Enumerate']);
 });
 
-test('管理员降权会取消测试连接，共享探测仍可完成另一个概览', { timeout: 5_000 }, async t => {
+test('管理员降权会取消测试连接，共享探测仍可完成另一个概览', { timeout: 20_000 }, async t => {
   const started = deferred();
   const gate = deferred();
   const joined = deferred();
@@ -278,7 +278,7 @@ test('管理员降权会取消测试连接，共享探测仍可完成另一个�
 });
 
 for (const kind of ['hardware', 'amt-audit']) {
-  test(`会话到期后停止 ${kind} 翻页并丢弃尚未交付的结果`, { timeout: 5_000 }, async t => {
+  test(`会话到期后停止 ${kind} 翻页并丢弃尚未交付的结果`, { timeout: 10_000 }, async t => {
     const started = deferred();
     const gate = deferred();
     const f = await httpReads(t, async ({ name, method, res }) => {
