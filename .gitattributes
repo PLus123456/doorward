@@ -1,0 +1,12 @@
+* text=auto eol=lf
+*.png binary
+*.gif binary
+*.ico binary
+*.cer binary
+
+# Upstream MeshCommander sources and bundled libraries: keep them out of language statistics and diffs by default.
+web/** linguist-vendored
+sdk/vendored/** linguist-vendored
+
+# Upstream file with CRLF line endings, kept byte-for-byte.
+server/LICENSE -text

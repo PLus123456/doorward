@@ -1,6 +1,10 @@
 node_modules/
 dist/
 *.log
-# runtime config with secrets (AMT credentials, console password hash) never goes into git
+.DS_Store
+coverage/
+*.tgz
+# Local configuration with secrets (demo account, test keys) never goes into git.
 config/*.local.*
+# MeshCommander's own device list, if you copy one in for reference.
 computerlist.config

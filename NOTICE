@@ -1,0 +1,24 @@
+Doorward
+Copyright 2026 The Doorward Authors
+
+This product is a derivative of MeshCommander (https://github.com/Ylianst/MeshCommander),
+written by Ylian Saint-Hilaire, Copyright Intel Corporation, licensed under the Apache License,
+Version 2.0. Files taken from MeshCommander keep their original headers; files that were changed
+carry a modification note. See UPSTREAM.md.
+
+This product bundles the following third-party software, which keeps its own license:
+
+- Forge (web/forge.js/), Copyright Digital Bazaar, Inc.
+  Licensed under the BSD 3-Clause License or the GNU General Public License version 2.
+- PKI.js (web/pki.js/), Copyright GMO GlobalSign and Peculiar Ventures.
+  Licensed under the BSD 3-Clause License.
+- FileSaver.js (web/filesaver.1.1.20151003.js), Copyright Eli Grey.
+  Licensed under the MIT License.
+- zlib.js (web/zlib*.js, sdk/vendored/zlib.js), Copyright Masanao Izumo; based on zlib by
+  Jean-loup Gailly and Mark Adler. Licensed under the zlib License.
+
+The web interface in app/ is built with React, React Router and TanStack Query (MIT License),
+which are included in the production bundle.
+
+Intel, Intel AMT and Intel vPro are trademarks of Intel Corporation or its subsidiaries.
+Doorward is not affiliated with or endorsed by Intel Corporation.

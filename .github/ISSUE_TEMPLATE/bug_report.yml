@@ -1,0 +1,39 @@
+name: Bug report
+description: Something does not work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems: please do **not** open a public issue. Use *Security → Report a vulnerability* instead.
+        Do not paste passwords, TOTP secrets, session cookies or addresses from your own network.
+        中文也可以。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Ideally against the demo (`node tools/demo.mjs`) or the mock interface (`VITE_MOCK=1`).
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and Node.js version of the server, browser, AMT version of the device, HTTPS mode (direct TLS or reverse proxy).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from `journalctl -u amt-console` or the browser console, with secrets removed.
+      render: text
